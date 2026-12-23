@@ -1,0 +1,425 @@
+# *Physics-Informed Neural Networks* (PINNs) {#sec-pinns-dasar}
+
+Bab ini mengikuti catatan tangan **halaman 1 dan halaman 2** (bertanggal **17 Agustus 2026**). Fokus utamanya adalah bagaimana prinsip fisika berupa persamaan diferensial parsial (**PDE**), syarat batas (**BC**), dan syarat awal (**IC**) diubah menjadi fungsi *loss* yang dapat dioptimasi oleh *neural network*.
+
+---
+
+## Paradigma *Supervised Learning* vs PINNs
+
+Pada *Machine Learning* konvensional (*supervised learning*), alur pembelajaran digerakkan oleh **data label** $(x_i, y_i)$:
+
+$$
+\text{data} \longrightarrow \text{prediction error } (\hat{y}_i - y_i) \longrightarrow \text{loss} \longrightarrow \text{gradien}
+$$
+
+Sebaliknya, pada **PINNs**, alur pembelajaran digerakkan oleh **hukum fisika (PDE)** dalam bentuk *residual*:
+
+$$
+\text{PDE} \longrightarrow \text{residual } r_\theta(x_i, t_i) \longrightarrow \text{loss} \longrightarrow \text{gradien}
+$$
+
+Secara umum, sebuah masalah nilai awal-batas (*Initial-Boundary Value Problem*) dinyatakan sebagai tiga persamaan operator:
+
+$$
+\begin{aligned}
+\text{PDE:} &\quad \mathcal{N}[u](x, t) = 0, && (x, t) \in \Omega \times (0, T] \\
+\text{BC:}  &\quad \mathcal{B}_1[u](x, t) = 0, && (x, t) \in \partial\Omega \times (0, T] \\
+\text{IC:}  &\quad \mathcal{B}_2[u](x, t) = 0, && (x, t) \in \Omega \times \{0\}
+\end{aligned}
+$$ {#eq-ibvp}
+
+Gabungan PDE, BC (*Boundary Condition*), dan IC (*Initial Condition*) menentukan secara **unik** satu solusi khusus $u(x, t)$. Tanpa BC dan IC, sebuah PDE umumnya memiliki tak hingga banyak solusi umum.
+
+---
+
+## Membangun Fungsi *Residual* (Studi Kasus: Persamaan Panas 1D)
+
+Alih-alih mencari rumus analitik langsung atau mendiskretkan ruang menjadi *grid*, PINNs mengaproksimasi solusi khusus menggunakan *neural network* dengan parameter $\theta$:
+
+$$
+u(x, t) \approx u_\theta(x, t)
+$$
+
+Ambil contoh **persamaan panas (*heat equation*) 1D** sebagaimana tertulis pada catatan:
+
+$$
+\frac{\partial u}{\partial t} - \alpha \frac{\partial^2 u}{\partial x^2} = 0
+$$ {#eq-heat-pde}
+
+dengan $\alpha > 0$ adalah konstanta difusivitas termal. Ketika $u$ diganti oleh aproksimasi jaringan $u_\theta$, kita mendefinisikan **fungsi residual** $r_\theta(x, t)$:
+
+$$
+r_\theta(x, t) = \frac{\partial u_\theta}{\partial t} - \alpha \frac{\partial^2 u_\theta}{\partial x^2}
+$$ {#eq-heat-residual}
+
+Solusi khusus tercapai apabila pada seluruh titik domain:
+
+$$
+r_\theta(x, t) = 0
+$$
+
+dan secara bersamaan kondisi batas (BC) serta kondisi awal (IC) juga bernilai nol.
+
+### Bagaimana Turunan $\frac{\partial u_\theta}{\partial t}, \frac{\partial u_\theta}{\partial x}, \frac{\partial^2 u_\theta}{\partial x^2}$ Dihitung?
+
+Untuk memperjelas apa yang sebenarnya dikerjakan PyTorch di balik `torch.autograd.grad`, mari kita turunkan secara analitik untuk 1 *hidden layer* (seperti pada Bab 1):
+
+$$
+u_\theta(x, t) = \sum_{i=1}^{m} v_i \tanh(z_i) + b, \qquad z_i = w_{i1}x + w_{i2}t + b_i
+$$
+
+Dengan aturan rantai dan fakta bahwa $\frac{d}{dz}\tanh(z) = \operatorname{sech}^2(z) = 1 - \tanh^2(z)$:
+
+1. **Turunan pertama terhadap waktu $t$:**
+   $$
+   \frac{\partial u_\theta}{\partial t}
+   = \sum_{i=1}^{m} v_i \tanh'(z_i)\frac{\partial z_i}{\partial t}
+   = \sum_{i=1}^{m} v_i w_{i2}\,\big(1 - \tanh^2(z_i)\big)
+   $$
+2. **Turunan pertama terhadap ruang $x$:**
+   $$
+   \frac{\partial u_\theta}{\partial x}
+   = \sum_{i=1}^{m} v_i \tanh'(z_i)\frac{\partial z_i}{\partial x}
+   = \sum_{i=1}^{m} v_i w_{i1}\,\big(1 - \tanh^2(z_i)\big)
+   $$
+3. **Turunan kedua terhadap ruang $x$:**
+   $$
+   \frac{\partial^2 u_\theta}{\partial x^2}
+   = \sum_{i=1}^{m} v_i w_{i1}^2\,\tanh''(z_i)
+   = \sum_{i=1}^{m} v_i w_{i1}^2\,\Big(-2\tanh(z_i)\big(1 - \tanh^2(z_i)\big)\Big)
+   $$
+
+Inilah alasan mengapa `torch.autograd.grad` memerlukan `create_graph=True`:
+
+- Turunan pertama $\frac{\partial u_\theta}{\partial x}$ tetap harus disimpan **sebagai grafik komputasi** agar dapat diturunkan lagi menjadi $\frac{\partial^2 u_\theta}{\partial x^2}$.
+- Bahkan hasil residual $r_\theta(x, t)$ tetap harus terhubung ke parameter $\theta$ agar saat `loss.backward()` dipanggil, PyTorch bisa menghitung $\nabla_\theta \mathcal{L}_{\text{PDE}}$!
+
+---
+
+## *Collocation Points* dan Alasan Pengkuadratan Residual
+
+Untuk mengevaluasi residual secara komputasional, kita memilih sekumpulan titik kolokasi (*collocation points*):
+
+$$
+(x_i, t_i), \qquad i = 1, 2, \dots, N_f
+$$
+
+Lalu fungsi *loss* PDE didefinisikan sebagai rata-rata kuadrat residual (*Mean Squared Residual*):
+
+$$
+\mathcal{L}_{\text{PDE}}(\theta) = \frac{1}{N_f} \sum_{i=1}^{N_f} \left[ r_\theta(x_i, t_i) \right]^2
+$$ {#eq-loss-pde}
+
+Faktor $\frac{1}{N_f}$ (rata-rata / MSE) menjaga agar skala besar *loss* **tidak membengkak** saat jumlah titik kolokasi $N_f$ diperbanyak.
+
+### Mengapa Harus Dikuadratkan? (Menghindari Pembatalan Nol)
+
+Sebagaimana dicatat pada **halaman 2**, jika residual dijumlahkan tanpa dikuadratkan, nilai positif dan negatif dapat saling meniadakan (*cancellation*) sehingga seolah-olah tampak nol padahal solusi masih salah.
+
+Ambil contoh persis dari catatan tangan:
+
+$$
+r = [+1,\; +2,\; +3,\; -4,\; -2]
+$$
+
+- Tanpa kuadrat:
+  $$
+  \sum_{i=1}^5 r_i = 1 + 2 + 3 - 4 - 2 = 0
+  $$
+- Dengan kuadrat:
+  $$
+  \sum_{i=1}^5 r_i^2 = 1^2 + 2^2 + 3^2 + (-4)^2 + (-2)^2 = 1 + 4 + 9 + 16 + 4 = 34
+  $$
+
+::: {.callout-note}
+## Koreksi Aritmetika Kecil pada Catatan Tangan (Hal. 2)
+Di tulisan tangan tertulis $1 + 4 + 7 + 16 + 4 = 32$ karena salah tulis nilai $3^2$ menjadi $7$. Hasil eksaknya adalah $3^2 = 9$ sehingga total kuadrat $\sum r^2 = 34$.
+:::
+
+Sel berikut memverifikasi secara langsung contoh $r$ dari catatan tangan halaman 2: jumlah biasa, kuadrat per elemen, jumlah kuadrat, dan nilai rata-rata kuadrat (MSE).
+
+```{python}
+import numpy as np
+
+r = np.array([+1, +2, +3, -4, -2])
+print("Vektor residual r        :", r)
+print("Jumlah langsung  Σ r     :", np.sum(r))
+print("Elemen kuadrat   r²      :", r**2)
+print("Jumlah kuadrat   Σ r²    :", np.sum(r**2))
+print("Mean squared     (1/N)Σr²:", np.mean(r**2))
+```
+
+---
+
+## Fungsi *Loss* BC, IC, dan *Loss* Total
+
+Dengan prinsip yang sama, kita menyusun *loss* untuk syarat batas dan syarat awal. Misalkan pada domain $x \in [0, L]$ terdapat syarat batas Dirichlet homogen:
+
+$$
+u(0, t) = 0 \quad \text{dan} \quad u(L, t) = 0
+$$
+
+Maka untuk $N_b$ titik batas $(x_i^{(b)}, t_i^{(b)})$:
+
+$$
+\mathcal{L}_{\text{BC}}(\theta) = \frac{1}{N_b} \sum_{i=1}^{N_b} \left[ u_\theta\!\left(x_i^{(b)}, t_i^{(b)}\right) - u_{\text{BC}}\!\left(x_i^{(b)}, t_i^{(b)}\right) \right]^2
+$$ {#eq-loss-bc}
+
+Dan untuk $N_{\text{ic}}$ titik awal $(x_i^{(\text{ic})}, 0)$:
+
+$$
+\mathcal{L}_{\text{IC}}(\theta) = \frac{1}{N_{\text{ic}}} \sum_{i=1}^{N_{\text{ic}}} \left[ u_\theta\!\left(x_i^{(\text{ic})}, 0\right) - u_{\text{IC}}\!\left(x_i^{(\text{ic})}, 0\right) \right]^2
+$$ {#eq-loss-ic}
+
+Sehingga **fungsi *loss* total** yang diminimasi terhadap parameter $\theta$ adalah:
+
+$$
+\mathcal{L}(\theta) = \lambda_{\text{PDE}}\,\mathcal{L}_{\text{PDE}}(\theta) + \lambda_{\text{BC}}\,\mathcal{L}_{\text{BC}}(\theta) + \lambda_{\text{IC}}\,\mathcal{L}_{\text{IC}}(\theta)
+$$ {#eq-loss-total}
+
+Karena operasi gradien bersifat linear, pada setiap langkah *backpropagation*, gradien total yang memperbarui bobot $\theta$ adalah:
+
+$$
+\nabla_\theta \mathcal{L}(\theta)
+= \lambda_{\text{PDE}}\,\nabla_\theta \mathcal{L}_{\text{PDE}}(\theta)
++ \lambda_{\text{BC}}\,\nabla_\theta \mathcal{L}_{\text{BC}}(\theta)
++ \lambda_{\text{IC}}\,\nabla_\theta \mathcal{L}_{\text{IC}}(\theta)
+$$
+
+Pembaruan parameter dasar (*Gradient Descent*) adalah $\theta \leftarrow \theta - \eta \nabla_\theta \mathcal{L}(\theta)$ (pada kode di bawah digunakan varian adaptifnya, yaitu **Adam**).
+
+---
+
+## Implementasi Bertahap PINNs: Persamaan Panas 1D
+
+Kita selesaikan masalah persamaan panas 1D dengan solusi analitik yang diketahui untuk memverifikasi akurasi PINNs:
+
+- **PDE:** $\dfrac{\partial u}{\partial t} - \alpha \dfrac{\partial^2 u}{\partial x^2} = 0$, dengan $\alpha = 0{,}1$, $x \in [0, 1]$, $t \in [0, 0{,}5]$
+- **BC:** $u(0, t) = 0$ dan $u(1, t) = 0$
+- **IC:** $u(x, 0) = \sin(\pi x)$
+- **Solusi eksak (hanya untuk evaluasi akhir, tidak dipakai saat training!):**
+  $$
+  u_{\text{eksak}}(x, t) = e^{-\alpha \pi^2 t} \sin(\pi x)
+  $$
+
+**Pembuktian analitik solusi eksak:**
+$$
+\begin{aligned}
+\frac{\partial u}{\partial t} &= -\alpha \pi^2 e^{-\alpha \pi^2 t}\sin(\pi x) \\
+\frac{\partial u}{\partial x} &= \pi e^{-\alpha \pi^2 t}\cos(\pi x) \\
+\frac{\partial^2 u}{\partial x^2} &= -\pi^2 e^{-\alpha \pi^2 t}\sin(\pi x) \\
+\Longrightarrow \frac{\partial u}{\partial t} - \alpha \frac{\partial^2 u}{\partial x^2}
+&= -\alpha\pi^2 u - \alpha(-\pi^2 u) = 0. \quad \checkmark
+\end{aligned}
+$$
+Syarat batas: $u(0,t) = e^{-\alpha\pi^2 t}\sin(0) = 0$, $u(1,t) = e^{-\alpha\pi^2 t}\sin(\pi) = 0$. $\checkmark$
+Syarat awal: $u(x,0) = e^0 \sin(\pi x) = \sin(\pi x)$. $\checkmark$
+
+### Langkah 1: Konfigurasi Domain dan Solusi Eksak
+
+Sel ini mendefinisikan konstanta fisika ($\alpha, L, T$), mengimpor PyTorch, serta menyiapkan fungsi `exact_solution` yang nanti hanya dipakai untuk mengukur error prediksi.
+
+```{python}
+import torch
+import torch.nn as nn
+import matplotlib.pyplot as plt
+
+torch.manual_seed(42)
+np.random.seed(42)
+
+alpha = 0.1
+L = 1.0
+T = 0.5
+
+def exact_solution(x, t, alpha=alpha):
+    return np.exp(-alpha * (np.pi ** 2) * t) * np.sin(np.pi * x)
+```
+
+### Langkah 2: Arsitektur Jaringan `HeatPINN`
+
+Sel ini mendefinisikan `HeatPINN` sebagai MLP dengan 2 masukan $(x, t)$, 3 *hidden layer* (masing-masing 32 neuron, aktivasi `Tanh`), dan 1 keluaran $u_\theta(x, t)$. `torch.cat([x, t], dim=1)` menggabungkan dua vektor kolom berukuran `(N, 1)` menjadi satu tensor `(N, 2)`.
+
+```{python}
+class HeatPINN(nn.Module):
+    def __init__(self, hidden=32, depth=3):
+        super().__init__()
+        layers = [nn.Linear(2, hidden), nn.Tanh()]
+        for _ in range(depth - 1):
+            layers += [nn.Linear(hidden, hidden), nn.Tanh()]
+        layers.append(nn.Linear(hidden, 1))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x, t):
+        xt = torch.cat([x, t], dim=1)
+        return self.net(xt)
+```
+
+### Langkah 3: Fungsi Residual PDE dengan `torch.autograd.grad`
+
+Sel ini mengimplementasikan @eq-heat-residual secara langsung:
+
+- `grad_outputs=torch.ones_like(u)` memberi tahu PyTorch bahwa kita ingin menjumlahkan Jacobian per elemen (karena `u` berbentuk vektor kolom `(N, 1)`), menghasilkan turunan titik demi titik $\frac{\partial u_i}{\partial t_i}$ dan $\frac{\partial u_i}{\partial x_i}$.
+- `create_graph=True` mempertahankan grafik turunan agar `u_x` dapat diturunkan lagi menjadi `u_xx`, dan agar gradien parameter $\nabla_\theta \mathcal{L}_{\text{PDE}}$ dapat dihitung saat `loss.backward()`.
+- Indeks `[0]` mengambil tensor turunan pertama dari tuple yang dikembalikan oleh `autograd.grad`.
+
+```{python}
+def pde_residual(model, x, t, alpha=alpha):
+    u = model(x, t)
+    u_t = torch.autograd.grad(
+        u, t, grad_outputs=torch.ones_like(u), create_graph=True
+    )[0]
+    u_x = torch.autograd.grad(
+        u, x, grad_outputs=torch.ones_like(u), create_graph=True
+    )[0]
+    u_xx = torch.autograd.grad(
+        u_x, x, grad_outputs=torch.ones_like(u_x), create_graph=True
+    )[0]
+    return u_t - alpha * u_xx
+```
+
+### Langkah 4: Membangkitkan Titik Kolokasi (Domain, BC, dan IC)
+
+Sel ini membuat tiga kelompok titik:
+
+1. **Domain ($N_f = 1000$):** diberi `.requires_grad_(True)` **setelah** dikalikan `L` dan `T` agar `x_f` dan `t_f` tetap menjadi *leaf tensor* (bila `requires_grad=True` dipasang sebelum perkalian, `backward()` pada epoch ke-2 akan error karena mencoba menelusuri ulang grafik perkalian awal).
+2. **Batas ($N_b = 200$):** separuh di $x = 0$, separuh di $x = L$.
+3. **Awal ($N_{\text{ic}} = 200$):** pada $t = 0$ dengan target nilai $u_{\text{IC}}(x, 0) = \sin(\pi x)$.
+
+```{python}
+N_f, N_b, N_ic = 1000, 200, 200
+
+# Titik kolokasi dalam domain (leaf tensor dengan requires_grad=True)
+x_f = (torch.rand(N_f, 1) * L).requires_grad_(True)
+t_f = (torch.rand(N_f, 1) * T).requires_grad_(True)
+
+# Titik syarat batas kiri (x=0) dan kanan (x=L)
+t_b0 = torch.rand(N_b // 2, 1) * T
+x_b0 = torch.zeros_like(t_b0)
+t_b1 = torch.rand(N_b // 2, 1) * T
+x_b1 = torch.ones_like(t_b1) * L
+
+# Titik syarat awal (t=0) beserta nilai u(x, 0) = sin(pi * x)
+x_ic = torch.rand(N_ic, 1) * L
+t_ic = torch.zeros_like(x_ic)
+u_ic_true = torch.sin(np.pi * x_ic)
+
+print(f"Jumlah titik -> PDE: {len(x_f)}, BC: {len(x_b0) + len(x_b1)}, IC: {len(x_ic)}")
+```
+
+### Langkah 5: *Training Loop* PINNs
+
+Pada setiap epoch:
+1. `optimizer.zero_grad()` mengosongkan gradien dari epoch sebelumnya.
+2. Hitung $\mathcal{L}_{\text{PDE}}$, $\mathcal{L}_{\text{BC}}$, dan $\mathcal{L}_{\text{IC}}$ sesuai @eq-loss-pde, @eq-loss-bc, dan @eq-loss-ic.
+3. Gabungkan menjadi `loss` total sesuai @eq-loss-total dengan bobot $\lambda = (1, 1, 1)$.
+4. `loss.backward()` menghitung $\nabla_\theta \mathcal{L}$ dan `optimizer.step()` memperbarui bobot $\theta$.
+
+```{python}
+pinn = HeatPINN(hidden=32, depth=3)
+optimizer = torch.optim.Adam(pinn.parameters(), lr=1e-2)
+
+lam_pde, lam_bc, lam_ic = 1.0, 1.0, 1.0
+history = {"total": [], "pde": [], "bc": [], "ic": []}
+
+epochs = 1200
+for epoch in range(1, epochs + 1):
+    optimizer.zero_grad()
+
+    r = pde_residual(pinn, x_f, t_f)
+    loss_pde = torch.mean(r ** 2)
+
+    u_b0 = pinn(x_b0, t_b0)
+    u_b1 = pinn(x_b1, t_b1)
+    loss_bc = torch.mean(u_b0 ** 2) + torch.mean(u_b1 ** 2)
+
+    u_ic_pred = pinn(x_ic, t_ic)
+    loss_ic = torch.mean((u_ic_pred - u_ic_true) ** 2)
+
+    loss = lam_pde * loss_pde + lam_bc * loss_bc + lam_ic * loss_ic
+    loss.backward()
+    optimizer.step()
+
+    history["total"].append(loss.item())
+    history["pde"].append(loss_pde.item())
+    history["bc"].append(loss_bc.item())
+    history["ic"].append(loss_ic.item())
+
+    if epoch in (1, 200, 600, 1200):
+        print(
+            f"Epoch {epoch:4d} | Total: {loss.item():.3e} "
+            f"| PDE: {loss_pde.item():.3e} | BC: {loss_bc.item():.3e} | IC: {loss_ic.item():.3e}"
+        )
+```
+
+### Langkah 6: Evaluasi Kuantitatif terhadap Solusi Eksak
+
+Di sini kita memakai `with torch.no_grad():` karena tidak membutuhkan turunan saat mengevaluasi prediksi pada *grid* uji $100 \times 80$. Metrik *relative $L_2$ error* didefinisikan sebagai:
+
+$$
+\text{Rel } L_2 = \frac{\|u_\theta - u_{\text{eksak}}\|_2}{\|u_{\text{eksak}}\|_2}
+$$
+
+```{python}
+nx, nt = 100, 80
+x_grid = np.linspace(0, L, nx)
+t_grid = np.linspace(0, T, nt)
+X, T_mesh = np.meshgrid(x_grid, t_grid)
+
+x_flat = torch.tensor(X.reshape(-1, 1), dtype=torch.float32)
+t_flat = torch.tensor(T_mesh.reshape(-1, 1), dtype=torch.float32)
+
+with torch.no_grad():
+    U_pred = pinn(x_flat, t_flat).numpy().reshape(nt, nx)
+
+U_true = exact_solution(X, T_mesh)
+abs_err = np.abs(U_pred - U_true)
+rel_l2 = np.linalg.norm(U_pred - U_true) / np.linalg.norm(U_true)
+
+print(f"MSE seluruh domain : {np.mean((U_pred - U_true)**2):.3e}")
+print(f"Max abs error      : {np.max(abs_err):.3e}")
+print(f"Relative L2 error  : {rel_l2:.3e} ({rel_l2*100:.3f}%)")
+```
+
+### Visualisasi Solusi, Error, Irisan Waktu, dan Konvergensi
+
+Kode berikut hanya menampilkan hasil prediksi, peta error absolut, irisan di tiga nilai waktu, dan riwayat *loss* dalam skala logaritmik.
+
+```{python}
+#| fig-cap: "Perbandingan solusi PINN terhadap solusi analitik persamaan panas 1D, peta error absolut, irisan waktu, serta kurva konvergensi loss."
+fig, axes = plt.subplots(2, 2, figsize=(11, 7.5))
+
+im0 = axes[0, 0].pcolormesh(X, T_mesh, U_pred, shading="auto", cmap="viridis")
+axes[0, 0].set_title("Prediksi PINN $u_\\theta(x, t)$")
+axes[0, 0].set_xlabel("$x$")
+axes[0, 0].set_ylabel("$t$")
+plt.colorbar(im0, ax=axes[0, 0])
+
+im1 = axes[0, 1].pcolormesh(X, T_mesh, abs_err, shading="auto", cmap="inferno")
+axes[0, 1].set_title("Error Absolut $|u_\\theta - u_{\\mathrm{eksak}}|$")
+axes[0, 1].set_xlabel("$x$")
+axes[0, 1].set_ylabel("$t$")
+plt.colorbar(im1, ax=axes[0, 1])
+
+for t_slice in [0.0, 0.25, 0.5]:
+    idx = np.argmin(np.abs(t_grid - t_slice))
+    axes[1, 0].plot(x_grid, U_true[idx], lw=2, label=f"Eksak $t={t_grid[idx]:.2f}$")
+    axes[1, 0].plot(x_grid, U_pred[idx], "--", lw=2, label=f"PINN $t={t_grid[idx]:.2f}$")
+axes[1, 0].set_title("Irisan Solusi pada Beberapa Waktu $t$")
+axes[1, 0].set_xlabel("$x$")
+axes[1, 0].set_ylabel("$u(x, t)$")
+axes[1, 0].grid(True, alpha=0.3)
+axes[1, 0].legend(fontsize=8, ncol=2)
+
+axes[1, 1].semilogy(history["total"], label="Total", lw=2)
+axes[1, 1].semilogy(history["pde"], label="$\\mathcal{L}_{\\mathrm{PDE}}$", alpha=0.8)
+axes[1, 1].semilogy(history["bc"], label="$\\mathcal{L}_{\\mathrm{BC}}$", alpha=0.8)
+axes[1, 1].semilogy(history["ic"], label="$\\mathcal{L}_{\\mathrm{IC}}$", alpha=0.8)
+axes[1, 1].set_title("Kurva Konvergensi Loss (Skala Log)")
+axes[1, 1].set_xlabel("Epoch")
+axes[1, 1].set_ylabel("Loss")
+axes[1, 1].grid(True, alpha=0.3)
+axes[1, 1].legend(fontsize=8)
+
+plt.tight_layout()
+plt.show()
+```

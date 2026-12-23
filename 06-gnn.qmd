@@ -1,0 +1,511 @@
+# *Graph Neural Networks* (GNN & GCN) {#sec-gnn}
+
+Bab ini memperluas konsep *Multi-Layer Perceptron* (MLP) ke data berstruktur **graf** melalui **Graph Convolutional Network (GCN)**. Pembahasan dibagi secara runut mulai dari dasar aljabar graf (*Adjacency*, *Degree*, dan *Graph Laplacian*), perbandingan teknik normalisasi, transformasi 3 tahap dari persamaan MLP ke persamaan GCN, fenomena ***over-smoothing***, hingga implementasi Python bertahap dan contoh aplikasi **klasifikasi simpul (*node classification*)**.
+
+---
+
+## Dasar Matematika Graf: Topologi, $A$, $D$, dan *Graph Laplacian*
+
+![Tahapan dari topologi graf $P_3$ menjadi matriks ketetanggaan $A$, matriks derajat $D$, dan matriks *Graph Laplacian* $L = D - A$.](images/gnn/gnn-laplacian.jpg){fig-align="center" width="100%"}
+
+Misalkan kita memiliki sebuah graf tak berarah $G = (V, E)$ dengan $N = |V|$ simpul (*nodes*) dan $|E|$ sisi (*edges*). Sebagai contoh paling sederhana, ambil **graf jalur (*path graph*) $P_3$**:
+
+$$
+1 \;\text{---}\; 2 \;\text{---}\; 3 \qquad (N = 3,\; |E| = 2)
+$$
+
+Setiap simpul menyimpan satu nilai skalar yang dikumpulkan dalam vektor keadaan $\mathbf{x} = \begin{bmatrix} x_1 & x_2 & x_3 \end{bmatrix}^\top \in \mathbb{R}^3$.
+
+1. **Matriks Ketetanggaan (*Adjacency Matrix*, $A \in \mathbb{R}^{N \times N}$):**
+   Bernilai $A_{ij} = 1$ jika simpul $i$ terhubung dengan simpul $j$, dan $0$ selainnya.
+   $$
+   A = \begin{bmatrix} 0 & 1 & 0 \\ 1 & 0 & 1 \\ 0 & 1 & 0 \end{bmatrix}
+   \;\Longrightarrow\;
+   A\mathbf{x} = \begin{bmatrix} x_2 \\ x_1 + x_3 \\ x_2 \end{bmatrix},
+   \qquad (A\mathbf{x})_i = \sum_{j \in \mathcal{N}(i)} x_j
+   $$
+   Secara intuitif, perkalian $A\mathbf{x}$ adalah operasi **melompat ke tetangga (*neighbor feature sum / hopping*)**.
+
+2. **Matriks Derajat (*Degree Matrix*, $D \in \mathbb{R}^{N \times N}$):**
+   Matriks diagonal yang mencatat jumlah tetangga tiap simpul: $D_{ii} = d_i = |\mathcal{N}(i)| = \sum_j A_{ij}$.
+   $$
+   D = \begin{bmatrix} 1 & 0 & 0 \\ 0 & 2 & 0 \\ 0 & 0 & 1 \end{bmatrix}
+   \;\Longrightarrow\;
+   D\mathbf{x} = \begin{bmatrix} x_1 \\ 2x_2 \\ x_3 \end{bmatrix}
+   $$
+
+3. **Matriks *Graph Laplacian* ($L = D - A$):**
+   Mengukur **selisih/fluks** antara nilai suatu simpul dengan seluruh tetangganya (analog diskret dari operator $-\nabla^2$ pada PDE difusi panas!):
+   $$
+   L = D - A = \begin{bmatrix} 1 & -1 & 0 \\ -1 & 2 & -1 \\ 0 & -1 & 1 \end{bmatrix}
+   \;\Longrightarrow\;
+   L\mathbf{x} = \begin{bmatrix} x_1 - x_2 \\ 2x_2 - x_1 - x_3 \\ x_3 - x_2 \end{bmatrix},
+   \qquad (L\mathbf{x})_i = \sum_{j \in \mathcal{N}(i)} (x_i - x_j)
+   $$
+
+---
+
+## Normalisasi Graf: *Unnormalized* vs *Random Walk* vs *Symmetric*
+
+![Perbandingan tiga bentuk normalisasi matriks ketetanggaan dan Laplacian pada graf jalur $P_3$.](images/gnn/gnn-normalization.jpg){fig-align="center" width="100%"}
+
+Jika suatu graf memiliki simpul *hub* dengan derajat sangat besar, penjumlahan mentah $A\mathbf{x}$ akan membuat magnitudo nilai simpul *hub* membengkak jauh melampaui simpul pinggiran. Oleh karena itu, terdapat tiga bentuk standar operator graf:
+
+| Bentuk | Matriks Ketetanggaan | Matriks Laplacian | Rumus per Simpul $(L\mathbf{x})_i$ | Sifat Utama |
+|---|---|---|---|---|
+| **Unnormalized** | $A$ | $L = D - A$ | $\sum_{j\in\mathcal{N}(i)} (x_i - x_j)$ | Simetris, namun **bias ke simpul hub** (derajat besar) |
+| **Random Walk** | $A_{\text{rw}} = D^{-1}A$ | $L_{\text{rw}} = I - A_{\text{rw}}$ | $x_i - \frac{1}{d_i}\sum_{j\in\mathcal{N}(i)} x_j$ | *Row-stochastic* (jumlah baris = 1, seperti rantai Markov), **tidak simetris** |
+| **Symmetric** | $A_{\text{sym}} = D^{-1/2}AD^{-1/2}$ | $L_{\text{sym}} = I - A_{\text{sym}}$ | $x_i - \sum_{j\in\mathcal{N}(i)} \frac{x_j}{\sqrt{d_i d_j}}$ | **Simetris**, nilai eigen riil, skala rata-rata geometrik $\frac{1}{\sqrt{d_i d_j}}$ (standar GCN) |
+
+> **Mengapa normalisasi simetris lebih unggul daripada $D^{-1}A$ untuk GCN?**
+> Jika sebuah tepi menghubungkan simpul pinggiran ($d_1 = 1$) dengan simpul hub ($d_2 = 100$):
+> - Pada $D^{-1}A$, pengaruh hub hanya dibagi derajat **penerima** $d_1 = 1$, sehingga pesan dari hub tidak diredam.
+> - Pada $D^{-1/2}AD^{-1/2}$, bobot tepi dibagi rata-rata geometrik **kedua ujung** $\sqrt{d_1 d_2} = \sqrt{1 \cdot 100} = 10$, sehingga energi pesan tetap seimbang di kedua arah!
+
+---
+
+## Transformasi 3 Tahap: Dari MLP menjadi Persamaan GCN
+
+![Alur transformasi 3 tahap dari MLP (simpul terisolasi) menjadi agregasi tetangga ($\tilde{A} = A + I$), normalisasi simetris ($\hat{A}$), hingga keluaran satu lapisan GCN ($Z = \hat{A}XW + B$).](images/gnn/gnn-mlp-to-gcn.jpg){fig-align="center" width="100%"}
+
+Untuk mengubah persamaan *Multi-Layer Perceptron* (MLP) standar $\mathbf{z} = W\mathbf{x} + \mathbf{b}$ menjadi persamaan **Graph Neural Network (GNN / GCN)**, kita melalui **3 tahap transformasi matematis**: mengubah vektor menjadi matriks seluruh simpul, menyisipkan matriks graf untuk agregasi tetangga, dan menerapkan normalisasi simetris agar skalanya tidak meledak.
+
+### Tahap 1: Dari 1 Simpul (Vektor) ke Seluruh Graf (Matriks)
+
+Pada jaringan saraf biasa, kita memproses satu vektor fitur $\mathbf{x}_i \in \mathbb{R}^{F_{\text{in}}}$ milik satu simpul secara terpisah:
+
+$$
+\mathbf{z}_i = W\mathbf{x}_i + \mathbf{b}
+$$
+
+Dalam graf dengan $N$ simpul, seluruh fitur dikumpulkan ke dalam satu **matriks fitur** $X \in \mathbb{R}^{N \times F_{\text{in}}}$ (baris = simpul ke-$i$, kolom = fitur ke-$j$):
+
+$$
+X = \begin{bmatrix} \mathbf{x}_1^\top \\ \mathbf{x}_2^\top \\ \vdots \\ \mathbf{x}_N^\top \end{bmatrix} \in \mathbb{R}^{N \times F_{\text{in}}}
+$$
+
+Karena vektor fitur tiap simpul kini disusun **mendatar sebagai baris**, urutan perkalian matriks bobotnya dibalik ke sisi kanan menjadi $XW$ (dengan $W \in \mathbb{R}^{F_{\text{in}} \times F_{\text{out}}}$):
+
+$$
+Z_{\text{MLP}} = XW + B
+$$ {#eq-gnn-stage1}
+
+*(Secara baris: baris ke-$i$ adalah $\mathbf{x}_i^\top W + \mathbf{b}^\top = (W^\top \mathbf{x}_i + \mathbf{b})^\top$. Di tahap ini, setiap simpul masih **terisolasi** — belum saling bertukar informasi dengan tetangganya.)*
+
+### Tahap 2: Menyisipkan Matriks Graf ($\tilde{A} = A + I$) untuk Pertukaran Informasi
+
+Jika kita hanya mengalikan dengan $A$, simpul ke-$i$ hanya menjumlahkan fitur tetangganya dan **melupakan fiturnya sendiri** (karena diagonal $A$ bernilai $0$). Oleh karena itu, kita tambahkan *self-loop* menggunakan matriks identitas $I$:
+
+$$
+\tilde{A} = A + I
+$$
+
+Lalu kita kalikan dari **sisi kiri** pada persamaan tahap 1:
+
+$$
+Z_{\text{unnormalized}} = \tilde{A}XW + B
+$$ {#eq-gnn-stage2}
+
+Apa yang terjadi secara aljabar?
+
+1. Perkalian $XW$ mentransformasi ruang fitur tiap simpul dari $F_{\text{in}}$ ke $F_{\text{out}}$ (sama seperti MLP).
+2. Perkalian $\tilde{A}(XW)$ menjumlahkan vektor fitur milik **simpul itu sendiri** (berkat $I$) **ditambah seluruh tetangganya** (berkat $A$).
+
+Pada graf jalur $P_3$ ($1 - 2 - 3$):
+
+$$
+\tilde{A} H =
+\begin{bmatrix} 1 & 1 & 0 \\ 1 & 1 & 1 \\ 0 & 1 & 1 \end{bmatrix}
+\begin{bmatrix} \mathbf{h}_1^\top \\ \mathbf{h}_2^\top \\ \mathbf{h}_3^\top \end{bmatrix}
+=
+\begin{bmatrix}
+(\mathbf{h}_1 + \mathbf{h}_2)^\top \\
+(\mathbf{h}_1 + \mathbf{h}_2 + \mathbf{h}_3)^\top \\
+(\mathbf{h}_2 + \mathbf{h}_3)^\top
+\end{bmatrix}
+$$
+
+- **Masalahnya:** $\tilde{A}$ mentah membuat simpul hub (seperti simpul 2 yang menjumlahkan 3 vektor) memiliki skala angka yang jauh lebih besar dibanding simpul pinggiran (simpul 1 & 3 yang hanya menjumlahkan 2 vektor). Jika ditumpuk $L$ layer, nilainya meledak eksponensial!
+
+### Tahap 3: Normalisasi Simetris (Persamaan Standar GCN)
+
+Untuk mencegah ledakan skala nilai saat lapisan GNN ditumpuk, $\tilde{A}$ dinormalisasi secara simetris menggunakan matriks derajatnya $\tilde{D}$, di mana $\tilde{D}_{ii} = \sum_j \tilde{A}_{ij} = d_i + 1$:
+
+$$
+\hat{A} = \tilde{D}^{-1/2} \tilde{A} \tilde{D}^{-1/2}
+$$ {#eq-gcn-ahat}
+
+Sehingga elemen $(i, j)$ dari $\hat{A}$ adalah:
+
+$$
+\hat{A}_{ij} =
+\begin{cases}
+\dfrac{1}{\sqrt{\tilde{d}_i \tilde{d}_j}}, & \text{jika } j \in \mathcal{N}(i) \cup \{i\} \\
+0, & \text{selainnya}
+\end{cases}
+$$
+
+Maka **persamaan lengkap satu lapisan *Graph Convolutional Network* (GCN)** (Kipf & Welling, 2017) dari input $H^{(l)}$ ke output $H^{(l+1)}$ adalah:
+
+$$
+\begin{aligned}
+Z^{(l)} &= \hat{A} H^{(l)} W^{(l)} + B^{(l)} \\
+H^{(l+1)} &= \sigma\!\left(Z^{(l)}\right)
+\end{aligned}
+$$ {#eq-gcn-layer}
+
+Dengan $H^{(0)} = X$ pada lapisan pertama dan $\sigma(\cdot)$ fungsi aktivasi non-linear (biasanya ReLU). Secara per simpul (*message passing form*):
+
+$$
+\mathbf{z}_i = \sum_{j \in \mathcal{N}(i) \cup \{i\}} \frac{1}{\sqrt{\tilde{d}_i \tilde{d}_j}}\, W^\top \mathbf{x}_j + \mathbf{b}
+$$
+
+### Ringkasan Peran Setiap Matriks dalam $Z = \hat{A}HW + B$
+
+| Komponen | Ukuran Matriks | Peran Fisis / Matematis |
+|---|---|---|
+| $\hat{A} = \tilde{D}^{-1/2}(A+I)\tilde{D}^{-1/2}$ | $N \times N$ | **Operator Difusi & Rata-rata Terbobot:** mencampur informasi simpul sendiri dan tetangganya tanpa bias hub. |
+| $H$ (atau $X$) | $N \times F_{\text{in}}$ | **Matriks Keadaan (*State*):** menyimpan representasi fitur seluruh simpul pada lapisan saat ini. |
+| $W$ | $F_{\text{in}} \times F_{\text{out}}$ | **Matriks Bobot (*Learnable Weights*):** proyeksi linear yang dipelajari saat *training* (sama seperti MLP). |
+| $B$ | $N \times F_{\text{out}}$ | **Bias:** vektor bias $\mathbf{b}$ yang di-*broadcast* ke seluruh $N$ baris simpul. |
+
+---
+
+## Implementasi Python Bertahap pada Graf $P_3$ ($1 - 2 - 3$)
+
+### Langkah 1: Membangun Matriks $A$, $D$, dan *Graph Laplacian* $L$
+
+Sel ini membangun graf jalur $P_3$ ($1-2-3$), menghitung matriks derajat diagonal `D` dari jumlah baris `A`, lalu menghitung `L = D - A`.
+
+```{python}
+import numpy as np
+import torch
+import torch.nn as nn
+import matplotlib.pyplot as plt
+
+np.random.seed(42)
+torch.manual_seed(42)
+
+# Adjacency matrix graf jalur P3: 1 - 2 - 3
+A = np.array([
+    [0, 1, 0],
+    [1, 0, 1],
+    [0, 1, 0],
+], dtype=np.float64)
+
+D = np.diag(A.sum(axis=1))
+L = D - A
+
+print("A =\n", A)
+print("D =\n", D)
+print("L = D - A =\n", L)
+```
+
+### Langkah 2: Membandingkan Normalisasi *Random Walk* vs *Symmetric*
+
+Sel ini menghitung $A_{\text{rw}}, L_{\text{rw}}$ serta $A_{\text{sym}}, L_{\text{sym}}$ sesuai diagram normalisasi di atas. Perhatikan bahwa jumlah tiap baris `A_rw` tepat bernilai `1.0`, sedangkan `A_sym` bersifat simetris ($A_{\text{sym}} = A_{\text{sym}}^\top$).
+
+```{python}
+d = A.sum(axis=1)
+D_inv = np.diag(1.0 / d)
+D_inv_sqrt = np.diag(1.0 / np.sqrt(d))
+
+A_rw = D_inv @ A
+L_rw = np.eye(3) - A_rw
+
+A_sym = D_inv_sqrt @ A @ D_inv_sqrt
+L_sym = np.eye(3) - A_sym
+
+print("A_rw (row-stochastic, jumlah baris =", A_rw.sum(axis=1), "):\n", np.round(A_rw, 4))
+print("\nA_sym (simetris, 1/sqrt(2) ≈ 0.7071):\n", np.round(A_sym, 4))
+print("\nL_sym = I - A_sym:\n", np.round(L_sym, 4))
+```
+
+### Langkah 3: Contoh Hitungan Eksplisit 3 Tahap ($Z = \hat{A}XW + B$)
+
+Sel ini memperagakan transformasi 3 tahap dari matriks fitur kecil `X` berukuran `(3, 2)` (3 simpul, 2 fitur), bobot `W` berukuran `(2, 2)`, dan bias `b` berukuran `(2,)`. Bandingkan hasil:
+
+1. `Z_mlp = X @ W + b` (tiap simpul masih berdiri sendiri),
+2. `Z_raw = A_tilde @ X @ W + b` (simpul 2 punya magnitudo lebih besar karena menjumlahkan 3 simpul),
+3. `Z_gcn = A_hat @ X @ W + b` (skala tetap terkendali berkat normalisasi simetris $\tilde{D}^{-1/2}\tilde{A}\tilde{D}^{-1/2}$).
+
+```{python}
+# Fitur awal 3 simpul (tiap baris = 1 simpul, 2 fitur)
+X = np.array([
+    [1.0, 0.0],   # simpul 1
+    [0.0, 2.0],   # simpul 2 (hub)
+    [1.0, 1.0],   # simpul 3
+], dtype=np.float64)
+
+W = np.array([
+    [ 0.5, -0.5],
+    [ 1.0,  0.5],
+], dtype=np.float64)
+b = np.array([0.1, -0.1], dtype=np.float64)
+
+# Tahap 1: MLP biasa (tanpa struktur graf)
+Z_mlp = X @ W + b
+
+# Tahap 2: Tambah self-loop (A_tilde = A + I), tanpa normalisasi
+A_tilde = A + np.eye(3)
+Z_raw = A_tilde @ X @ W + b
+
+# Tahap 3: Normalisasi simetris (A_hat = D_tilde^(-1/2) A_tilde D_tilde^(-1/2))
+d_tilde = A_tilde.sum(axis=1)
+D_tilde_inv_sqrt = np.diag(1.0 / np.sqrt(d_tilde))
+A_hat = D_tilde_inv_sqrt @ A_tilde @ D_tilde_inv_sqrt
+Z_gcn = A_hat @ X @ W + b
+
+print("A_hat (dengan self-loop & normalisasi simetris):\n", np.round(A_hat, 4))
+print("\nTahap 1 — Z_MLP =\n", np.round(Z_mlp, 4))
+print("Tahap 2 — Z_raw (unnormalized, hub membesar) =\n", np.round(Z_raw, 4))
+print("Tahap 3 — Z_GCN (normalized) =\n", np.round(Z_gcn, 4))
+```
+
+### Langkah 4: Membangun Kelas `GCNLayer` di PyTorch & Verifikasi
+
+Sel ini mengimplementasikan @eq-gcn-layer sebagai modul PyTorch `nn.Module`. `nn.Linear(in_features, out_features)` menyediakan perkalian kanan `H @ W + b` secara otomatis (`H` berukuran `(N, F_in)` → `(N, F_out)`), lalu `A_hat @ ...` melakukan agregasi tetangga dari sisi kiri.
+
+```{python}
+class GCNLayer(nn.Module):
+    def __init__(self, in_features, out_features):
+        super().__init__()
+        self.linear = nn.Linear(in_features, out_features)
+
+    def forward(self, A_hat, H):
+        # 1. Transformasi fitur: H W + B
+        support = self.linear(H)
+        # 2. Agregasi tetangga ternormalisasi: A_hat (H W) + B (bias di-broadcast)
+        return A_hat @ support
+
+layer = GCNLayer(2, 2).double()
+with torch.no_grad():
+    # Di nn.Linear, weight disimpan dalam bentuk transpose (out_f, in_f)
+    layer.linear.weight.copy_(torch.from_numpy(W.T))
+    layer.linear.bias.copy_(torch.from_numpy(b))
+
+    # Untuk mencocokkan Z_gcn = A_hat @ X @ W + b persis:
+    Z_pt = torch.from_numpy(A_hat) @ (torch.from_numpy(X) @ layer.linear.weight.T) + layer.linear.bias
+
+print("Selisih maksimum (NumPy vs PyTorch):", np.max(np.abs(Z_gcn - Z_pt.numpy())))
+```
+
+---
+
+## Fenomena *Over-Smoothing* pada GNN Dalam
+
+![Ilustrasi over-smoothing pada graf jalur $P_4$: pada $k=0$ fitur unik per simpul, pada $k=2$ pencampuran lokal optimal (sweet spot), dan saat $k \to \infty$ semua fitur simpul runtuh ke satu keadaan stasioner dengan Energi Dirichlet menuju 0.](images/gnn/gnn-oversmoothing.jpg){fig-align="center" width="100%"}
+
+Jika pada RNN terlalu banyak langkah waktu menyebabkan *vanishing gradient*, maka pada GNN terlalu banyak menumpuk lapisan konvolusi menyebabkan ***over-smoothing***!
+
+Bayangkan kita menumpuk $k$ lapisan GCN linear (tanpa non-linearitas untuk analisis spektral):
+
+$$
+H^{(k)} = \hat{A}^k X W_{\text{eff}}
+$$
+
+Karena $\hat{A}$ adalah operator rata-rata/difusi yang nilai eigen terbesarnya adalah $\lambda_1 = 1$ dengan vektor eigen stasioner:
+
+$$
+\mathbf{v}_1 = \frac{\tilde{D}^{1/2}\mathbf{1}}{\left\|\tilde{D}^{1/2}\mathbf{1}\right\|_2}
+$$
+
+dan semua nilai eigen lainnya memenuhi $|\lambda_i| < 1$ (untuk graf terhubung tak-bipartit, dijamin berkat *self-loop*), maka saat $k \to \infty$, pangkat $\lambda_i^k \to 0$ untuk $i \ge 2$! Akibatnya:
+
+$$
+\lim_{k \to \infty} \hat{A}^k X = \mathbf{v}_1 \mathbf{v}_1^\top X
+$$ {#eq-oversmoothing-limit}
+
+Artinya, **semua fitur simpul kehilangan identitas lokalnya dan runtuh ke satu representasi seragam (stasioner)** — persis seperti suhu batang logam yang akhirnya merata akibat difusi panas terus-menerus!
+
+Untuk mengukur seberapa berbeda/beragam fitur antar simpul pada lapisan ke-$k$, digunakan **Energi Dirichlet**:
+
+$$
+E(H) = \operatorname{Tr}\!\left(H^\top \tilde{L}_{\text{sym}} H\right)
+= \frac{1}{2} \sum_{(i,j)\in\tilde{E}} \left\| \frac{\mathbf{h}_i}{\sqrt{\tilde{d}_i}} - \frac{\mathbf{h}_j}{\sqrt{\tilde{d}_j}} \right\|_2^2
+$$ {#eq-dirichlet-energy}
+
+- Jika $E(H)$ **besar**: fitur tiap simpul masih unik dan mudah dibedakan.
+- Jika $E(H) \to 0$: seluruh simpul menjadi seragam (*over-smoothing*), sehingga klasifikasi simpul menjadi mustahil!
+
+### Implementasi Python: Meluruhnya Energi Dirichlet pada Graf $P_4$ ($1-2-3-4$)
+
+Sel ini menerapkan propagasi $\hat{A}^k X$ berulang kali dari $k = 0$ sampai $k = 20$ pada graf jalur $P_4$ dengan 4 vektor fitur awal yang berbeda, lalu mencatat Energi Dirichlet di tiap kedalaman $k$.
+
+```{python}
+# Graf jalur P4: 1 - 2 - 3 - 4
+A4 = np.array([
+    [0, 1, 0, 0],
+    [1, 0, 1, 0],
+    [0, 1, 0, 1],
+    [0, 0, 1, 0],
+], dtype=np.float64)
+
+A4_tilde = A4 + np.eye(4)
+d4_tilde = A4_tilde.sum(axis=1)
+D4_inv_sqrt = np.diag(1.0 / np.sqrt(d4_tilde))
+A4_hat = D4_inv_sqrt @ A4_tilde @ D4_inv_sqrt
+L4_sym = np.eye(4) - A4_hat
+
+# Fitur awal yang berbeda jauh antar 4 simpul (one-hot identity)
+H = np.eye(4, dtype=np.float64)
+energies = []
+
+for k in range(21):
+    # Energi Dirichlet: Tr(H^T L_sym H)
+    e = np.trace(H.T @ L4_sym @ H)
+    energies.append(e)
+    if k in (0, 1, 2, 5, 10, 20):
+        print(f"k = {k:2d} | Energi Dirichlet E(H^{{({k:2d})}}) = {e:.5f}")
+    H = A4_hat @ H
+```
+
+### Visualisasi Peluruhan Energi Dirichlet vs Kedalaman $k$
+
+Grafik berikut memperlihatkan bagaimana energi perbedaan antar simpul meluruh cepat menuju nol saat jumlah layer GCN diperbesar, sehingga kedalaman ideal biasanya hanya **$k = 2$ atau $3$ layer**.
+
+```{python}
+#| fig-cap: "Peluruhan Energi Dirichlet E(H⁽ᵏ⁾) terhadap kedalaman layer k pada graf jalur P₄. Titik manis pencampuran lokal berada di sekitar k = 2."
+plt.figure(figsize=(7.5, 3.6))
+ks = np.arange(len(energies))
+plt.plot(ks, energies, "o-", lw=2, color="tab:purple", label="$E(H^{(k)}) = \\mathrm{Tr}(H^{(k)\\top} \\tilde{L}_{\\mathrm{sym}} H^{(k)})$")
+plt.axvline(2, color="tab:green", ls="--", lw=1.5, label="Sweet spot ($k = 2$)")
+plt.title("Peluruhan Energi Dirichlet akibat Over-Smoothing ($P_4$)")
+plt.xlabel("Kedalaman Layer $k$")
+plt.ylabel("Energi Dirichlet $E(H^{(k)})$")
+plt.xticks(ks[::2])
+plt.grid(True, alpha=0.3)
+plt.legend()
+plt.tight_layout()
+plt.show()
+```
+
+---
+
+## Contoh Aplikasi Nyata: *Semi-Supervised Node Classification* dengan 2-Layer GCN
+
+Salah satu aplikasi paling ikonik dari GCN adalah **klasifikasi simpul semi-terawasi** (*semi-supervised node classification*): kita punya sebuah graf dengan dua komunitas yang hanya **2–4 simpulnya diberi label**, dan GCN harus menebak label seluruh simpul sisanya dengan memanfaatkan struktur koneksi graf!
+
+### Langkah 1: Membuat Graf Dua Komunitas ($N = 12$ Simpul)
+
+Komunitas 0 (simpul `0..5`) saling terhubung rapat, komunitas 1 (simpul `6..11`) saling terhubung rapat, dan keduanya dihubungkan oleh **satu jembatan tipis** antara simpul `5` dan `6`. Fitur awal tiap simpul sengaja dibuat sangat minimal/berisik sehingga tanpa struktur graf, MLP biasa hampir mustahil membedakan komunitasnya — sedangkan label hanya diberikan pada **simpul `0` (kelas 0) dan simpul `11` (kelas 1)**!
+
+```{python}
+N = 12
+A_comm = np.zeros((N, N), dtype=np.float32)
+
+# Koneksi rapat dalam Komunitas 0 (0..5) dan Komunitas 1 (6..11)
+for group in [range(0, 6), range(6, 12)]:
+    for i in group:
+        for j in group:
+            if i != j:
+                A_comm[i, j] = 1.0
+
+# Satu jembatan tipis antar komunitas: 5 -- 6
+A_comm[5, 6] = A_comm[6, 5] = 1.0
+
+# Normalisasi simetris A_hat = D_tilde^(-1/2) (A + I) D_tilde^(-1/2)
+A_t = A_comm + np.eye(N, dtype=np.float32)
+D_is = np.diag(1.0 / np.sqrt(A_t.sum(axis=1)))
+A_hat_comm = torch.from_numpy((D_is @ A_t @ D_is).astype(np.float32))
+
+# Fitur awal identitas (one-hot: tiap simpul hanya tahu ID-nya sendiri)
+X_comm = torch.eye(N, dtype=torch.float32)
+y_true = torch.tensor([0]*6 + [1]*6, dtype=torch.long)
+
+# Hanya 2 simpul yang diberi label! (simpul 0 dan simpul 11)
+train_idx = torch.tensor([0, 11], dtype=torch.long)
+print(f"Total simpul: {N} | Berlabel saat training: {train_idx.tolist()} | Tanpa label: {N - len(train_idx)}")
+```
+
+### Langkah 2: Mendefinisikan Model `TwoLayerGCN`
+
+Persamaan dua lapisan GCN mengikuti @eq-gcn-layer persis:
+
+$$
+H^{(1)} = \operatorname{ReLU}\!\left(\hat{A} X W^{(0)} + B^{(0)}\right), \qquad
+Z^{(1)} = \hat{A} H^{(1)} W^{(1)} + B^{(1)}
+$$
+
+```{python}
+class TwoLayerGCN(nn.Module):
+    def __init__(self, in_dim, hidden_dim, num_classes):
+        super().__init__()
+        self.gcn1 = GCNLayer(in_dim, hidden_dim)
+        self.gcn2 = GCNLayer(hidden_dim, num_classes)
+
+    def forward(self, A_hat, X):
+        h = torch.relu(self.gcn1(A_hat, X))
+        logits = self.gcn2(A_hat, h)
+        return logits
+```
+
+### Langkah 3: Melatih GCN Hanya dari 2 Simpul Berlabel
+
+Loss `CrossEntropyLoss` **hanya dihitung pada `train_idx` (simpul `0` dan `11`)**. Meskipun demikian, karena matriks $\hat{A}$ menyebarkan informasi melintasi tepi graf (*message passing*), bobot yang terpelajari otomatis mengklasifikasikan simpul-simpul tetangganya!
+
+```{python}
+torch.manual_seed(42)
+gcn_model = TwoLayerGCN(in_dim=N, hidden_dim=8, num_classes=2)
+opt = torch.optim.Adam(gcn_model.parameters(), lr=0.05)
+criterion = nn.CrossEntropyLoss()
+
+gcn_losses = []
+for epoch in range(1, 101):
+    opt.zero_grad()
+    logits = gcn_model(A_hat_comm, X_comm)
+    loss = criterion(logits[train_idx], y_true[train_idx])
+    loss.backward()
+    opt.step()
+    gcn_losses.append(loss.item())
+
+    if epoch in (1, 25, 50, 100):
+        with torch.no_grad():
+            preds = logits.argmax(dim=1)
+            acc = (preds == y_true).float().mean().item() * 100
+        print(f"Epoch {epoch:3d} | Loss: {loss.item():.4f} | Akurasi seluruh graf ({N} simpul): {acc:.1f}%")
+
+with torch.no_grad():
+    final_preds = gcn_model(A_hat_comm, X_comm).argmax(dim=1).numpy()
+print("\nLabel asli    :", y_true.numpy())
+print("Prediksi GCN  :", final_preds)
+```
+
+### Visualisasi Hasil Klasifikasi Simpul & Kurva Loss
+
+Grafik kiri menunjukkan kurva *loss*, sedangkan grafik kanan memplot graf dua komunitas beserta warna hasil prediksi GCN (lingkaran bergaris tebal adalah 2 simpul berlabel `0` dan `11`).
+
+```{python}
+#| fig-cap: "Hasil semi-supervised node classification dengan 2-layer GCN: hanya dari 2 simpul berlabel (0 dan 11), GCN berhasil menyebarkan label ke seluruh 12 simpul di kedua komunitas."
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+
+axes[0].plot(gcn_losses, lw=2, color="tab:blue")
+axes[0].set_title("Kurva Loss Pelatihan GCN (2 Simpul Berlabel)")
+axes[0].set_xlabel("Epoch")
+axes[0].set_ylabel("Cross-Entropy Loss")
+axes[0].grid(True, alpha=0.3)
+
+# Tata letak lingkaran untuk kedua komunitas
+ang0 = np.linspace(0, 2 * np.pi, 6, endpoint=False)
+pos0 = np.column_stack([-1.8 + 0.85 * np.cos(ang0), 0.85 * np.sin(ang0)])
+pos1 = np.column_stack([ 1.8 + 0.85 * np.cos(ang0), 0.85 * np.sin(ang0)])
+pos = np.vstack([pos0, pos1])
+
+for i in range(N):
+    for j in range(i + 1, N):
+        if A_comm[i, j] > 0:
+            axes[1].plot([pos[i, 0], pos[j, 0]], [pos[i, 1], pos[j, 1]], color="lightgray", lw=1.2, zorder=1)
+
+colors = ["tab:blue" if c == 0 else "crimson" for c in final_preds]
+axes[1].scatter(pos[:, 0], pos[:, 1], s=320, c=colors, zorder=2, edgecolors="white", linewidths=1.5)
+for idx in train_idx.numpy():
+    axes[1].scatter(pos[idx, 0], pos[idx, 1], s=420, facecolors="none", edgecolors="gold", linewidths=3, zorder=3)
+for i in range(N):
+    axes[1].text(pos[i, 0], pos[i, 1], str(i), ha="center", va="center", color="white", fontsize=8, fontweight="bold", zorder=4)
+
+axes[1].set_title("Prediksi Kelas Seluruh Graf (Lingkaran Emas = Berlabel)")
+axes[1].axis("off")
+
+plt.tight_layout()
+plt.show()
+```

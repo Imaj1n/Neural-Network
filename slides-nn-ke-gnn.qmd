@@ -1,0 +1,309 @@
+---
+title: "Dari 1 Layer NN Menuju Arsitektur GNN (GCN)"
+subtitle: "Backpropagation (Indeks & Tensor) • Aljabar Graf (A, D, L) • Normalisasi • Over-Smoothing"
+author: "Alief Hisyam"
+date: "2026-12-23"
+lang: id
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    progress: true
+    center: false
+    transition: slide
+    width: 1280
+    height: 720
+    margin: 0.06
+    embed-resources: true
+    html-math-method: mathjax
+    css: slides-style.css
+---
+
+## Peta Alur Presentasi
+
+Bagaimana sebuah **1 Layer Neural Network** biasa berevolusi menjadi **Graph Convolutional Network (GCN)**?
+
+```{=html}
+<div class="flow-panel" style="margin-top: 1.5em; padding: 1.2em 1em;">
+  <div class="flow-row" style="justify-content: center; gap: 0.45em; flex-wrap: wrap;">
+    <div class="flow-box box-blue"><strong>1 Layer NN</strong><br/><small>\(\vec{z} = W\vec{x} + \vec{b}\)</small></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box box-amber"><strong>Backprop</strong><br/><small>Jacobian &amp; Tensor</small></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box box-purple"><strong>Aturan Indeks</strong><br/><small>\(\frac{\partial L}{\partial W} = \vec{e}\vec{x}^\top\)</small></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box box-blue"><strong>Graf 3 Node (\(P_3\))</strong><br/><small>\(A, D, L\)</small></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box box-amber"><strong>Normalisasi</strong><br/><small>\(A_{\text{rw}}, A_{\text{sym}}\)</small></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box box-green"><strong>GCN Layer</strong><br/><small>\(Z = \hat{A}HW + B\)</small></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box box-red"><strong>Over-Smoothing</strong><br/><small>Sweet spot \(k=2\)</small></div>
+  </div>
+</div>
+```
+
+::: {.notes}
+Alur ini mengikuti langsung kedua PDF catatan (`catatan_NN_saya.pdf` dan `catatan_NN_baru.pdf`) serta diagram GNN.
+:::
+
+---
+
+## 1. Satu Layer Neural Network (NN)
+
+Berangkat dari transformasi linear vektor, **fungsi aktivasi $\sigma$**, dan fungsi *loss* kuadrat:
+
+$$
+\vec{z} = W\vec{x} + \vec{b}, \qquad \hat{y} = \sigma(\vec{z}) = \sigma\!\left(W\vec{x} + \vec{b}\right)
+$$
+
+$$
+L = \frac{1}{2} \sum_{i=1}^{n} \left|\hat{y}_i - y_i\right|^2
+$$
+
+::: {.columns}
+::: {.column width="50%"}
+- $\vec{x} \in \mathbb{R}^{m}$ : **vektor** fitur masukan
+- $W \in \mathbb{R}^{n \times m}$ : **matriks** bobot (*learnable*)
+- $\vec{b} \in \mathbb{R}^{n}$ : **vektor** bias
+:::
+::: {.column width="50%"}
+- $\sigma(\cdot)$ : **fungsi aktivasi** (mis. $\tanh$ / ReLU)
+- $\hat{y} \in \mathbb{R}^{n}$ : **vektor** keluaran prediksi
+- $L \in \mathbb{R}$ : **skalar** *loss* yang diminimasi
+:::
+:::
+
+> **Catatan dimensi:** Agar $W\vec{x}$ terdefinisi dan menghasilkan $\vec{z} \in \mathbb{R}^n$, maka $W$ berukuran $n \times m$ dengan $z_i = \sum_{p=1}^{m} W_{ip} x_p + b_i$.
+
+---
+
+## 2. Aturan Rantai & Matriks Jacobian
+
+Untuk mencari $\dfrac{\partial L}{\partial W_{ij}}$, kita pecah lewat tiga tahap aturan rantai:
+
+$$
+\frac{\partial L}{\partial W_{ij}}
+= \underbrace{\frac{\partial L}{\partial \hat{y}_i}}_{\hat{y}_i - y_i}
+\cdot \underbrace{\frac{\partial \hat{y}_i}{\partial z_i}}_{\sigma'(z_i)}
+\cdot \underbrace{\frac{\partial z_i}{\partial W_{ij}}}_{x_j}
+$$
+
+Karena $\sigma$ bekerja **elemen demi elemen**, matriks **Jacobian** $\dfrac{\partial \hat{y}}{\partial \vec{z}}$ mereduksi menjadi matriks **diagonal**:
+
+$$
+\frac{\partial \hat{y}}{\partial \vec{z}}
+=
+\begin{pmatrix}
+\frac{\partial \sigma(z_1)}{\partial z_1} & \cdots & \frac{\partial \sigma(z_1)}{\partial z_n} \\
+\vdots & \ddots & \vdots \\
+\frac{\partial \sigma(z_n)}{\partial z_1} & \cdots & \frac{\partial \sigma(z_n)}{\partial z_n}
+\end{pmatrix}
+=
+\operatorname{diag}\!\big(\sigma'(z_1), \sigma'(z_2), \dots, \sigma'(z_n)\big)
+$$
+
+---
+
+## 3. Konvensi Turunan & Munculnya Tensor Orde-3
+
+Dalam *Machine Learning / Deep Learning*, bentuk turunan mengikuti aturan berikut:
+
+| Jenis Turunan | Bentuk Hasil | Contoh pada 1 Layer NN |
+|---|---|---|
+| Skalar $\div$ Vektor | **Vektor** ($n \times 1$) | $\dfrac{\partial L}{\partial \hat{y}} \in \mathbb{R}^{n \times 1}$ |
+| Skalar $\div$ Matriks | **Matriks** ($n \times m$) | $\dfrac{\partial L}{\partial W} \in \mathbb{R}^{n \times m}$ |
+| Vektor $\div$ Vektor | **Matriks Jacobian** ($n \times n$) | $J_{ij} = \dfrac{\partial \hat{y}_i}{\partial z_j}$ |
+| **Vektor $\div$ Matriks** | **Tensor Orde-3** ($n \times n \times m$) | $\dfrac{\partial z_i}{\partial W_{jk}} = \delta_{ij}\, x_k$ |
+
+> **Masalah:** Perkalian matriks 2D biasa **tidak bisa** langsung mengalikan $\underbrace{\left(\frac{\partial \hat{y}}{\partial z}\right)^\top}_{n\times n} \underbrace{\frac{\partial L}{\partial \hat{y}}}_{n\times 1} \underbrace{\frac{\partial z}{\partial W}}_{n\times n\times m}$.
+> **Solusi:** Gunakan **aturan penjumlahan indeks** (*sum indeks / Einstein summation*)!
+
+---
+
+## 4. *Backpropagation* dengan Aturan Indeks
+
+Dengan menuliskan setiap indeks secara eksplisit, tensor orde-3 $\dfrac{\partial z_r}{\partial W_{ab}} = \delta_{ra} x_b$ langsung menyederhana:
+
+$$
+\frac{\partial L}{\partial W_{ab}}
+= \sum_{i=1}^{n} \sum_{r=1}^{n}
+\frac{\partial L}{\partial \hat{y}_i}\,
+\frac{\partial \hat{y}_i}{\partial z_r}\,
+\frac{\partial z_r}{\partial W_{ab}}
+= \sum_{r=1}^{n} e_r\,\delta_{ra}\,x_b
+= e_a x_b
+$$
+
+dengan **vektor error** $e_i = \dfrac{\partial L}{\partial z_i} = (\hat{y}_i - y_i)\,\sigma'(z_i)$.
+
+Dalam bentuk matriks ringkas (*outer product*):
+
+$$
+\boxed{\frac{\partial L}{\partial W} = \vec{e}\,\vec{x}^\top}
+\qquad \text{dan} \qquad
+\boxed{\frac{\partial L}{\partial \vec{b}} = \vec{e}}
+$$
+
+*(Verifikasi per elemen: $(\vec{e}\vec{x}^\top)_{ij} = e_i x_j = (\hat{y}_i - y_i)\sigma'(z_i)x_j$.)*
+
+---
+
+## 5. Siklus *Forward → Backward → Update*
+
+```{=html}
+<div class="flow-panel flow-fwd">
+  <div class="flow-title">1. Forward Pass (Kiri → Kanan)</div>
+  <div class="flow-row">
+    <div class="flow-box box-blue">\(\vec{x}\)</div>
+    <div class="flow-arrow"><span>\(W, \vec{b}\)</span>→</div>
+    <div class="flow-box box-blue">\(\vec{z} = W\vec{x} + \vec{b}\)</div>
+    <div class="flow-arrow"><span>\(\sigma(\cdot)\)</span>→</div>
+    <div class="flow-box box-blue">\(\hat{y} = \sigma(\vec{z})\)</div>
+    <div class="flow-arrow"><span>\(\mathcal{L}(\cdot, \vec{y})\)</span>→</div>
+    <div class="flow-box box-red">\(L\)</div>
+  </div>
+</div>
+
+<div class="flow-panel flow-bwd">
+  <div class="flow-title">2. Backward Pass (Kanan → Kiri)</div>
+  <div class="flow-row">
+    <div class="flow-box box-purple">\(\dfrac{\partial L}{\partial W} = \vec{e}\,\vec{x}^\top\)</div>
+    <div class="flow-box box-purple">\(\dfrac{\partial L}{\partial \vec{b}} = \vec{e}\)</div>
+    <div class="flow-arrow">←<span>aliran gradien</span></div>
+    <div class="flow-box box-amber">\(\vec{z}\)<br/><small>\(\vec{e} = \frac{\partial L}{\partial \vec{z}}\)</small></div>
+    <div class="flow-arrow">←<span>\(e_i = \frac{\partial L}{\partial \hat{y}_i}\sigma'(z_i)\)</span></div>
+    <div class="flow-box box-amber">\(\hat{y}\)</div>
+    <div class="flow-arrow">←<span>\(\frac{\partial L}{\partial \hat{y}}\)</span></div>
+    <div class="flow-box box-red">\(L\)</div>
+  </div>
+</div>
+
+<div class="flow-panel flow-upd">
+  <div class="flow-title">3. Update Parameter</div>
+  <div class="flow-row" style="justify-content:center; gap: 3rem;">
+    <div class="flow-box box-green">\(W_{\text{baru}} = W_{\text{lama}} - \eta_1 \dfrac{\partial L}{\partial W}\)</div>
+    <div class="flow-box box-green">\(\vec{b}_{\text{baru}} = \vec{b}_{\text{lama}} - \eta_2 \dfrac{\partial L}{\partial \vec{b}}\)</div>
+  </div>
+</div>
+```
+
+---
+
+## 6. Ringkasan Aturan Rantai: Skalar → Vektor → Matriks
+
+| Level | Komposisi Fungsi | Rumus Aturan Rantai |
+|---|---|---|
+| **Skalar** | $L(y(x))$ | $\dfrac{dL}{dx} = \dfrac{dL}{dy}\dfrac{dy}{dx}$ |
+| **Vektor** | $L(\vec{y}(\vec{x}))$ | $\nabla_{\vec{x}} L = \left(\dfrac{\partial \vec{y}}{\partial \vec{x}}\right)^\top \nabla_{\vec{y}} L$ |
+| **Matriks** | $L(\vec{z}(W)),\;\; \vec{z} = W\vec{x}$ | $\nabla_W L = \left(\nabla_{\vec{z}} L\right)\,\vec{x}^\top$ |
+
+> Dari fondasi 1 layer NN ini, sekarang kita **mengubah masukan vektor $\vec{x}$ menjadi struktur graf**.
+
+---
+
+## 7. Pengenalan Graf 3 Node ($P_3$): Matriks $A$, $D$, dan $L$
+
+![](images/gnn/gnn-laplacian.jpg){fig-align="center" width="95%"}
+
+Sebelum masuk ke GNN, kenali dulu tiga matriks dasar pada **graf jalur sederhana 3 node ($1 - 2 - 3$)**!
+
+---
+
+## 8. Membaca Matriks $A$, $D$, dan *Laplacian* $L$ pada $P_3$
+
+Untuk graf $P_3$ ($1 - 2 - 3$) dengan vektor keadaan $\mathbf{x} = [x_1, x_2, x_3]^\top$:
+
+::: {.columns}
+::: {.column width="33%"}
+**Adjacency ($A$)**
+$$
+A = \begin{bmatrix}0&1&0\\1&0&1\\0&1&0\end{bmatrix}
+$$
+$$
+(A\mathbf{x})_i = \sum_{j \in \mathcal{N}(i)} x_j
+$$
+*Menjumlahkan fitur tetangga.*
+:::
+::: {.column width="33%"}
+**Degree ($D$)**
+$$
+D = \begin{bmatrix}1&0&0\\0&2&0\\0&0&1\end{bmatrix}
+$$
+$$
+D_{ii} = d_i = |\mathcal{N}(i)|
+$$
+*Jumlah tetangga tiap simpul.*
+:::
+::: {.column width="33%"}
+**Laplacian ($L = D - A$)**
+$$
+L = \begin{bmatrix}1&-1&0\\-1&2&-1\\0&-1&1\end{bmatrix}
+$$
+$$
+(L\mathbf{x})_i = \sum_{j \in \mathcal{N}(i)} (x_i - x_j)
+$$
+*Fluks / difusi diskret.*
+:::
+:::
+
+> **Masalah:** $A$ mentah bias terhadap simpul *hub* (simpul 2 punya derajat $d_2 = 2$, simpul 1 & 3 hanya $d = 1$) → **perlu normalisasi!**
+
+---
+
+## 9. Normalisasi Graf: *Random Walk* vs *Symmetric*
+
+![](images/gnn/gnn-normalization.jpg){fig-align="center" width="95%"}
+
+- **$A_{\text{rw}} = D^{-1}A$, $L_{\text{rw}} = I - A_{\text{rw}}$:** *row-stochastic* (jumlah baris = 1, tidak simetris).
+- **$A_{\text{sym}} = D^{-1/2}AD^{-1/2}$, $L_{\text{sym}} = I - A_{\text{sym}}$:** simetris, skala rata-rata geometrik $\frac{1}{\sqrt{d_i d_j}}$ (standar GCN).
+
+---
+
+## 10. Transformasi 3 Tahap: Dari MLP Menjadi GCN
+
+![](images/gnn/gnn-mlp-to-gcn.jpg){fig-align="center" width="95%"}
+
+1. **Tahap 1 (MLP):** $Z_{\text{MLP}} = XW + B$ — tiap simpul masih terisolasi (tanpa komunikasi tetangga).
+2. **Tahap 2 (Agregasi):** $Z_{\text{raw}} = \tilde{A}XW + B$ dengan $\tilde{A} = A + I$ (*self-loop* + tetangga).
+3. **Tahap 3 (GCN):** $\hat{A} = \tilde{D}^{-1/2}\tilde{A}\tilde{D}^{-1/2} \;\Longrightarrow\; Z^{(l)} = \hat{A}H^{(l)}W^{(l)} + B^{(l)},\; H^{(l+1)} = \sigma(Z^{(l)})$.
+
+---
+
+## 11. Peran Tiap Matriks dalam $Z = \hat{A}HW + B$
+
+| Komponen | Ukuran Matriks | Peran Fisis / Matematis |
+|---|---|---|
+| $\hat{A} = \tilde{D}^{-1/2}(A+I)\tilde{D}^{-1/2}$ | $N \times N$ | **Operator Difusi & Rata-rata Terbobot:** mencampur informasi sendiri + tetangga tanpa bias *hub*. |
+| $H$ (atau $X$) | $N \times F_{\text{in}}$ | **Matriks Keadaan (*State*):** representasi fitur seluruh simpul (lapisan awal: $H^{(0)} = X$). |
+| $W$ | $F_{\text{in}} \times F_{\text{out}}$ | **Matriks Bobot (*Learnable*):** proyeksi linear yang dipelajari saat *training*. |
+| $B$ | $N \times F_{\text{out}}$ | **Bias:** vektor $\mathbf{b}$ yang di-*broadcast* ke seluruh $N$ baris simpul. |
+
+Dalam bentuk *message passing* per simpul:
+
+$$
+\mathbf{z}_i = \sum_{j \in \mathcal{N}(i) \cup \{i\}} \frac{1}{\sqrt{\tilde{d}_i \tilde{d}_j}}\, W^\top \mathbf{x}_j + \mathbf{b}
+$$
+
+---
+
+## 12. Risiko *Over-Smoothing* pada GNN Dalam
+
+![](images/gnn/gnn-oversmoothing.jpg){fig-align="center" width="95%"}
+
+- **$k = 2$ layer** = *sweet spot* pencampuran informasi lokal.
+- **$k \to \infty$:** $\lim_{k\to\infty}\hat{A}^k X = \mathbf{v}_1 \mathbf{v}_1^\top X$ dan **Energi Dirichlet** $E(H^{(k)}) = \operatorname{Tr}(H^{(k)\top}\tilde{L}_{\text{sym}}H^{(k)}) \to 0$ (seluruh fitur simpul menjadi seragam!).
+
+---
+
+## 13. Ringkasan Alur: Dari $\vec{z} = W\vec{x} + \vec{b}$ ke GCN
+
+$$
+\vec{z} = W\vec{x} + \vec{b} \quad\longrightarrow\quad Z = \hat{A}HW + B
+$$
+
+1. **1 Layer NN:** $\vec{z} = W\vec{x} + \vec{b}$, $\hat{y} = \sigma(\vec{z})$, $L = \frac{1}{2}\sum_{i=1}^n |\hat{y}_i - y_i|^2$.
+2. **Backprop & Tensor:** turunan vektor ke matriks menghasilkan tensor orde-3 $\delta_{ij}x_k$; diselesaikan rapi lewat **aturan indeks** → $\frac{\partial L}{\partial W} = \vec{e}\vec{x}^\top$.
+3. **Graf 3 Node ($P_3$):** ubah vektor menjadi matriks $X$ dan kenali **$A$**, **$D$**, serta **Laplacian $L = D - A$**.
+4. **Normalisasi:** bandingkan *Random Walk* ($A_{\text{rw}}, L_{\text{rw}}$) dan *Symmetric* ($A_{\text{sym}}, L_{\text{sym}}$).
+5. **GCN Final:** tambahkan *self-loop* ($\tilde{A} = A + I$) dan normalisasi simetris ($\hat{A} = \tilde{D}^{-1/2}\tilde{A}\tilde{D}^{-1/2}$), idealnya **$k \approx 2$ layer** untuk menghindari *over-smoothing*.

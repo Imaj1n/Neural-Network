@@ -1,0 +1,33 @@
+# Slide Presentasi: Dari NN ke GNN {.unnumbered}
+
+Halaman ini berisi **slide presentasi Quarto Reveal.js** (lengkap dengan seluruh diagram GNN, diagram alur Mermaid, dan persamaan MathJax) yang merangkum perjalanan dari **1 Layer Neural Network** ($\vec{z} = W\vec{x} + \vec{b}$) hingga arsitektur **Graph Convolutional Network (GCN)**.
+
+<p>
+  <a href="slides-nn-ke-gnn.html" target="_blank" rel="noopener" style="display:inline-block;padding:0.55rem 1.1rem;background:#2563eb;color:#ffffff;border-radius:6px;text-decoration:none;font-weight:600;">
+    ↗ Buka Slide Presentasi Layar Penuh
+  </a>
+</p>
+
+<iframe src="slides-nn-ke-gnn.html" width="100%" height="560" style="border:1px solid #cbd5e1;border-radius:8px;" allowfullscreen></iframe>
+
+*Klik di dalam frame lalu gunakan tombol panah **← / →** untuk berpindah slide, atau tekan **F** untuk mode layar penuh.*
+
+## Daftar Isi Slide (15 Slide)
+
+| Slide | Judul | Pokok Bahasan |
+|---|---|---|
+| **1** | Cover | *Dari 1 Layer NN Menuju Arsitektur GNN (GCN)* |
+| **2** | Peta Alur Presentasi | Flowchart alur besar NN → Backprop → Graf $P_3$ → GCN |
+| **3** | Satu Layer Neural Network | $\vec{z}=W\vec{x}+\vec{b}$, $\hat{y}=\sigma(\vec{z})$, dan $L=\frac{1}{2}\sum\|\hat{y}_i - y_i\|^2$ |
+| **4** | Aturan Rantai & Jacobian | Turunan per elemen & matriks Jacobian diagonal |
+| **5** | Konvensi Turunan & Tensor Orde-3 | Alasan munculnya $\delta_{ij}x_k \in \mathbb{R}^{n\times n\times m}$ |
+| **6** | *Backpropagation* (Aturan Indeks) | *Sum indeks* → $\frac{\partial L}{\partial W}=\vec{e}\vec{x}^\top$, $\frac{\partial L}{\partial \vec{b}}=\vec{e}$ |
+| **7** | Siklus *Forward → Backward → Update* | Diagram Mermaid & rumus pembaruan bobot |
+| **8** | Ringkasan Aturan Rantai | Skalar → Vektor → Matriks |
+| **9** | Graf 3 Node ($P_3$): Diagram $A, D, L$ | Diagram visual `gnn-laplacian.jpg` |
+| **10** | Membaca $A$, $D$, dan $L$ pada $P_3$ | Matriks eksplisit & masalah bias *hub* |
+| **11** | Normalisasi Graf | Diagram `gnn-normalization.jpg` ($A_{\text{rw}}, L_{\text{rw}}$ vs $A_{\text{sym}}, L_{\text{sym}}$) |
+| **12** | Transformasi 3 Tahap MLP → GCN | Diagram `gnn-mlp-to-gcn.jpg` |
+| **13** | Peran Tiap Matriks GCN | Ukuran & peran $\hat{A}, H, W, B$ + *message passing* |
+| **14** | *Over-Smoothing* pada GNN Dalam | Diagram `gnn-oversmoothing.jpg` & Energi Dirichlet |
+| **15** | Ringkasan Alur | Rangkuman dari $\vec{z}=W\vec{x}+\vec{b}$ ke $Z=\hat{A}HW+B$ |

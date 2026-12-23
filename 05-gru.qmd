@@ -1,0 +1,411 @@
+# *Gated Recurrent Unit* (GRU) {#sec-gru}
+
+Bab ini mengikuti catatan tangan **halaman 8**. GRU dirancang untuk mengatasi masalah ***vanishing gradient*** pada RNN biasa: jika terdapat informasi penting di $h_2$ dalam sebuah urutan $h_1, h_2, \dots, h_{10}$, kita ingin mekanisme agar informasi tersebut **tidak terkikis** oleh perkalian beruntun saat *backpropagation*. Selain penurunan rumus lengkap, di bagian akhir bab ini disertakan **contoh aplikasi langsung perbandingan Vanilla RNN vs GRU pada tugas memori jangka panjang** (mengingat sinyal di $h_2$ hingga akhir urutan $t = 10$).
+
+---
+
+## Intuisi Utama: Mencampur Informasi Lama dan Informasi Baru
+
+Ide inti dari catatan tangan halaman 8 sangat sederhana dan elegan:
+
+> Simpan **informasi lama** sebesar $(1 - z_t)$ (atau $\alpha\%$) dan serap **informasi baru** sebesar $z_t$ (atau $b\%$).
+
+Secara matematis dalam bentuk skalar (untuk satu neuron):
+
+$$
+\underbrace{h_t}_{\text{state baru}}
+=
+\underbrace{(1 - z_t)\, h_{t-1}}_{\text{state lama}}
++
+\underbrace{z_t\, \tilde{h}_t}_{\text{perubahan (informasi baru)}}
+$$ {#eq-gru-scalar}
+
+dengan $z_t \in (0, 1)$ mengatur seberapa besar bobot untuk mempertahankan informasi lama vs memperbarui dengan informasi baru:
+
+- Jika $z_t \approx 0$: $h_t \approx (1 - 0)h_{t-1} + 0\cdot\tilde{h}_t = h_{t-1}$ (**memori lama dipertahankan** hampir utuh).
+- Jika $z_t \approx 1$: $h_t \approx 0\cdot h_{t-1} + 1\cdot\tilde{h}_t = \tilde{h}_t$ (**memori diperbarui** penuh dengan informasi baru).
+
+---
+
+## Generalisasi ke Bentuk Vektor / Matriks (Produk Hadamard $\odot$)
+
+Dalam satu *hidden layer* terdapat $n$ neuron yang disusun sebagai vektor kolom:
+
+$$
+\vec{h}_t = \begin{pmatrix} h_1 \\ h_2 \\ \vdots \\ h_n \end{pmatrix}
+\begin{matrix}
+\rightarrow \text{neuron } 1 \\
+\rightarrow \text{neuron } 2 \\
+ \\
+\rightarrow \text{neuron } n
+\end{matrix}
+$$
+
+Setiap neuron ke-$i$ mempunyai bobot gerbang $z_{t,i}$ sendiri yang **boleh berbeda** dari neuron lainnya (misalnya neuron 1 mempertahankan memori lama, sementara neuron 2 menyerap informasi baru). Karena perkalian dilakukan pasangan per elemen, kita gunakan **produk Hadamard** ($\odot$):
+
+$$
+\vec{h}_t = \left(1 - \vec{z}_t\right) \odot \vec{h}_{t-1} + \vec{z}_t \odot \tilde{\vec{h}}_t
+$$ {#eq-gru-update}
+
+---
+
+## Persamaan Lengkap *Update Gate*, *Reset Gate*, dan *Candidate State*
+
+Nilai $\vec{z}_t$ dan $\vec{r}_t$ tidak ditetapkan manual, melainkan **dipelajari otomatis oleh jaringan** dari masukan saat ini $x_t \in \mathbb{R}^{d_{\text{in}}}$ dan *state* sebelumnya $h_{t-1} \in \mathbb{R}^{d_h}$:
+
+1. ***Update gate* ($\vec{z}_t \in (0, 1)^{d_h}$)** — menentukan porsi memori lama vs kandidat baru:
+   $$
+   \vec{z}_t = \sigma\left(W_z x_t + U_z h_{t-1} + b_z\right)
+   $$ {#eq-gru-z}
+
+2. ***Reset gate* ($\vec{r}_t \in (0, 1)^{d_h}$)** — menentukan seberapa banyak informasi masa lalu $h_{t-1}$ yang relevan untuk dipakai menyusun kandidat baru:
+   $$
+   \vec{r}_t = \sigma\left(W_r x_t + U_r h_{t-1} + b_r\right)
+   $$ {#eq-gru-r}
+   - Jika $r_{t,i} \approx 0$: jaringan **melupakan** sementara pengaruh $h_{t-1,i}$ saat membentuk kandidat baru (cocok ketika konteks kalimat/sinyal berganti total).
+   - Jika $r_{t,i} \approx 1$: jaringan memakai informasi masa lalu secara penuh.
+
+3. ***Candidate hidden state* ($\tilde{\vec{h}}_t \in (-1, 1)^{d_h}$)** — usulan isi memori baru:
+   $$
+   \tilde{\vec{h}}_t = \tanh\left(W_h x_t + U_h \left(\vec{r}_t \odot h_{t-1}\right) + b_h\right)
+   $$ {#eq-gru-h-tilde}
+
+4. ***Hidden state* baru ($\vec{h}_t \in (-1, 1)^{d_h}$)** — penggabungan terbobot:
+   $$
+   \vec{h}_t = \left(1 - \vec{z}_t\right) \odot h_{t-1} + \vec{z}_t \odot \tilde{\vec{h}}_t
+   $$
+
+*(Semua matriks $W_z, W_r, W_h$ berukuran $d_h \times d_{\text{in}}$, semua matriks $U_z, U_r, U_h$ berukuran $d_h \times d_h$, dan $\sigma$ di sini adalah fungsi **sigmoid** $\sigma(a) = \frac{1}{1+e^{-a}} \in (0, 1)$.)*
+
+---
+
+## Penurunan Detail Jacobian $\frac{\partial \vec{h}_t}{\partial \vec{h}_{t-1}}$ (*Gradient Highway*)
+
+Untuk melihat secara matematis mengapa GRU tahan terhadap *vanishing gradient*, terapkan **aturan perkalian (*product rule*)** dan **aturan rantai (*chain rule*)** pada persamaan @eq-gru-update:
+
+$$
+\vec{h}_t = \underbrace{(1 - \vec{z}_t) \odot \vec{h}_{t-1}}_{\text{Suku A}} + \underbrace{\vec{z}_t \odot \tilde{\vec{h}}_t}_{\text{Suku B}}
+$$
+
+Turunkan masing-masing suku terhadap $\vec{h}_{t-1}$:
+
+1. **Turunan Suku A:**
+   $$
+   \frac{\partial}{\partial \vec{h}_{t-1}}\Big((1 - \vec{z}_t) \odot \vec{h}_{t-1}\Big)
+   = \operatorname{diag}(1 - \vec{z}_t)\cdot \mathbf{I}
+   + \operatorname{diag}(\vec{h}_{t-1})\cdot\left(-\frac{\partial \vec{z}_t}{\partial \vec{h}_{t-1}}\right)
+   $$
+2. **Turunan Suku B:**
+   $$
+   \frac{\partial}{\partial \vec{h}_{t-1}}\Big(\vec{z}_t \odot \tilde{\vec{h}}_t\Big)
+   = \operatorname{diag}(\vec{z}_t)\frac{\partial \tilde{\vec{h}}_t}{\partial \vec{h}_{t-1}}
+   + \operatorname{diag}(\tilde{\vec{h}}_t)\frac{\partial \vec{z}_t}{\partial \vec{h}_{t-1}}
+   $$
+
+Jumlahkan Suku A dan Suku B, lalu kelompokkan suku $\frac{\partial \vec{z}_t}{\partial \vec{h}_{t-1}}$:
+
+$$
+\frac{\partial \vec{h}_t}{\partial \vec{h}_{t-1}}
+=
+\underbrace{\operatorname{diag}(1 - \vec{z}_t)}_{\text{jalur langsung / gradient highway}}
++
+\operatorname{diag}(\vec{z}_t)\frac{\partial \tilde{\vec{h}}_t}{\partial \vec{h}_{t-1}}
++
+\operatorname{diag}\!\big(\tilde{\vec{h}}_t - \vec{h}_{t-1}\big)\frac{\partial \vec{z}_t}{\partial \vec{h}_{t-1}}
+$$ {#eq-gru-jacobian}
+
+### Perbandingan Inti dengan Vanilla RNN
+
+| Aspek | Vanilla RNN | GRU |
+|---|---|---|
+| Jacobian $\frac{\partial h_t}{\partial h_{t-1}}$ | $\operatorname{diag}(\sigma'(a_t))\, W_h$ (**murni perkalian**) | $\operatorname{diag}(1 - z_t) + \dots$ (**memiliki suku aditif**) |
+| Saat memori penting dijaga ($z_t \approx 0$) | Tidak bisa; selalu dikalikan $\sigma' W_h$ | $\frac{\partial h_t}{\partial h_{t-1}} \approx \mathbf{I}$ (identitas!) |
+| Efek setelah $T-k$ langkah | Menyusut seperti $\gamma^{T-k} \to 0$ | Gradien mengalir utuh melewati *gradient highway* |
+
+---
+
+## Implementasi Bertahap: Verifikasi GRU Manual vs `torch.nn.GRUCell`
+
+### Langkah 1: Fungsi Satu Langkah Waktu `gru_step_manual`
+
+Fungsi ini menerjemahkan keempat persamaan GRU (@eq-gru-z, @eq-gru-r, @eq-gru-h-tilde, @eq-gru-update) secara persis. Operator `*` pada tensor PyTorch adalah perkalian elemen demi elemen (produk Hadamard $\odot$).
+
+```{python}
+import numpy as np
+import torch
+import torch.nn as nn
+import matplotlib.pyplot as plt
+
+torch.manual_seed(42)
+
+def gru_step_manual(x_t, h_prev, Wz, Uz, bz, Wr, Ur, br, Wh, Uh, bh):
+    z_t = torch.sigmoid(Wz @ x_t + Uz @ h_prev + bz)          # update gate
+    r_t = torch.sigmoid(Wr @ x_t + Ur @ h_prev + br)          # reset gate
+    h_tilde = torch.tanh(Wh @ x_t + Uh @ (r_t * h_prev) + bh) # candidate state
+    h_t = (1.0 - z_t) * h_prev + z_t * h_tilde                # new hidden state
+    return h_t, z_t, r_t, h_tilde
+```
+
+### Langkah 2: Verifikasi Numerik terhadap `torch.nn.GRUCell`
+
+Saat menyamakan rumus manual dengan `torch.nn.GRUCell`, ada **dua detail internal PyTorch** yang perlu diperhatikan:
+
+1. Di dalam `nn.GRUCell`, ketiga bobot gerbang ditumpuk berurutan sebagai `(reset, update, new)` → dipisah dengan `.chunk(3, dim=0)`. `.clone()` membuat salinan terpisah yang aman dari perubahan *in-place*.
+2. PyTorch menerapkan konvensi **reset setelah perkalian matriks** dan **tanda $z_t$ terbalik**:
+   $$
+   n_t = \tanh\!\big(W_{ih} x_t + b_{ih} + r_t \odot (W_{hh} h_{t-1})\big), \qquad
+   h_t = (1 - z_t) \odot n_t + z_t \odot h_{t-1}
+   $$
+   Kita tampilkan hasil dari **konvensi catatan** (Cho et al., 2014) maupun **konvensi internal PyTorch** agar terverifikasi identik sampai presisi *floating-point* ($\sim 10^{-8}$).
+
+```{python}
+d_in, d_hid = 3, 5
+x_t = torch.randn(d_in)
+h_prev = torch.randn(d_hid)
+
+gru_cell = nn.GRUCell(d_in, d_hid)
+
+with torch.no_grad():
+    gru_cell.bias_hh.zero_()
+    W_ir, W_iz, W_ih = [t.clone() for t in gru_cell.weight_ih.chunk(3, dim=0)]
+    W_hr, W_hz, W_hh = [t.clone() for t in gru_cell.weight_hh.chunk(3, dim=0)]
+    b_ir, b_iz, b_ih = [t.clone() for t in gru_cell.bias_ih.chunk(3, dim=0)]
+
+# 1. Konvensi catatan (Cho et al., 2014)
+h_manual, z_t, r_t, h_tilde = gru_step_manual(
+    x_t, h_prev,
+    W_iz, W_hz, b_iz,
+    W_ir, W_hr, b_ir,
+    W_ih, W_hh, b_ih,
+)
+
+# 2. Konvensi internal torch.nn.GRUCell
+n_pt = torch.tanh(W_ih @ x_t + b_ih + r_t * (W_hh @ h_prev))
+h_pt_manual = (1.0 - z_t) * n_pt + z_t * h_prev
+h_torch = gru_cell(x_t, h_prev)
+
+print("Update gate z_t           :", np.round(z_t.detach().numpy(), 4))
+print("Reset  gate r_t           :", np.round(r_t.detach().numpy(), 4))
+print("h_t (konvensi catatan)    :", np.round(h_manual.detach().numpy(), 4))
+print("h_t (manual konv PyTorch) :", np.round(h_pt_manual.detach().numpy(), 4))
+print("h_t (torch.nn.GRUCell)    :", np.round(h_torch.detach().numpy(), 4))
+print("Selisih maks (konv PyTorch vs GRUCell):", f"{torch.max(torch.abs(h_pt_manual - h_torch)).item():.3e}")
+```
+
+---
+
+## Perbandingan Aliran Gradien: Vanilla RNN vs GRU ($h_1 \dots h_{10}$)
+
+### Langkah 1: Menghitung Norma Gradien Kedua Model
+
+Sel ini menjalankan *forward* & *backward* sepanjang $T = 10$ langkah untuk **Vanilla RNN** dan **GRU**. Pada GRU, bias *update gate* disetel `bz = -2.0` sehingga $\sigma(-2) \approx 0.12$ (cenderung mempertahankan memori lama, mengaktifkan *gradient highway*). Seperti Bab 4, kita memakai `requires_grad=True` pada $h_0$ dan `h.retain_grad()` di tiap langkah waktu.
+
+```{python}
+torch.manual_seed(0)
+T = 10
+d_in, d_hid = 4, 8
+x_long = torch.randn(T, d_in)
+
+# --- Vanilla RNN ---
+Wx_r = torch.randn(d_hid, d_in) * 0.5
+Wh_r = torch.randn(d_hid, d_hid) * 0.35
+b_r  = torch.zeros(d_hid)
+
+states_rnn = []
+h = torch.zeros(d_hid, requires_grad=True)
+for t in range(T):
+    h = torch.tanh(Wx_r @ x_long[t] + Wh_r @ h + b_r)
+    h.retain_grad()
+    states_rnn.append(h)
+
+(0.5 * torch.sum(states_rnn[-1] ** 2)).backward()
+grads_rnn = [s.grad.norm().item() for s in states_rnn]
+
+# --- GRU ---
+Wz = torch.randn(d_hid, d_in) * 0.3
+Uz = torch.randn(d_hid, d_hid) * 0.2
+bz = torch.full((d_hid,), -2.0)
+
+Wr = torch.randn(d_hid, d_in) * 0.3
+Ur = torch.randn(d_hid, d_hid) * 0.2
+br = torch.zeros(d_hid)
+
+Wh = torch.randn(d_hid, d_in) * 0.5
+Uh = torch.randn(d_hid, d_hid) * 0.35
+bh = torch.zeros(d_hid)
+
+states_gru = []
+z_history, r_history = [], []
+h = torch.zeros(d_hid, requires_grad=True)
+for t in range(T):
+    h, z_t, r_t, _ = gru_step_manual(
+        x_long[t], h, Wz, Uz, bz, Wr, Ur, br, Wh, Uh, bh
+    )
+    h.retain_grad()
+    states_gru.append(h)
+    z_history.append(z_t.detach().numpy())
+    r_history.append(r_t.detach().numpy())
+
+(0.5 * torch.sum(states_gru[-1] ** 2)).backward()
+grads_gru = [s.grad.norm().item() for s in states_gru]
+
+print("k  | Vanilla RNN ||∇||₂ | GRU ||∇||₂     | Rasio GRU / RNN")
+print("-" * 58)
+for k, (gr, gg) in enumerate(zip(grads_rnn, grads_gru), start=1):
+    ratio = gg / max(gr, 1e-30)
+    print(f"{k:2d} | {gr:18.3e} | {gg:14.3e} | {ratio:10.2e}x")
+```
+
+### Visualisasi Aliran Gradien & Dinamika Gate GRU
+
+Grafik berikut membandingkan penyusutan gradien kedua model (kiri) dan rata-rata bukaan gate $z_t, 1-z_t, r_t$ pada setiap langkah waktu (kanan).
+
+```{python}
+#| fig-cap: "Perbandingan aliran gradien ||∂L₁₀/∂h_k||₂ antara Vanilla RNN dan GRU pada urutan panjang T=10 (kiri) serta rata-rata aktivasi update/reset gate GRU (kanan)."
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+
+steps = np.arange(1, T + 1)
+axes[0].semilogy(steps, grads_rnn, "o-", lw=2, color="crimson", label="Vanilla RNN")
+axes[0].semilogy(steps, grads_gru, "s-", lw=2, color="tab:blue", label="GRU ($b_z = -2.0$)")
+axes[0].axvline(2, color="gray", ls="--", lw=1.2, label="State penting $h_2$")
+axes[0].set_title("Perbandingan Aliran Gradien ($T=10$)")
+axes[0].set_xlabel("Langkah waktu $k$ ($h_k$)")
+axes[0].set_ylabel("$\\|\\partial \\mathcal{L}_{10} / \\partial h_k\\|_2$ (skala log)")
+axes[0].set_xticks(steps)
+axes[0].grid(True, which="both", alpha=0.3)
+axes[0].legend(fontsize=8)
+
+z_arr = np.array(z_history)
+r_arr = np.array(r_history)
+axes[1].plot(steps, z_arr.mean(axis=1), "s-", lw=2, label="Rata-rata Update Gate $\\bar{z}_t$")
+axes[1].plot(steps, 1.0 - z_arr.mean(axis=1), "^--", lw=2, label="Rata-rata Memori Lama $1-\\bar{z}_t$")
+axes[1].plot(steps, r_arr.mean(axis=1), "o:", lw=1.8, label="Rata-rata Reset Gate $\\bar{r}_t$")
+axes[1].set_title("Dinamika Aktivasi Gate GRU")
+axes[1].set_xlabel("Langkah waktu $t$")
+axes[1].set_ylabel("Nilai Gate $\\in (0, 1)$")
+axes[1].set_ylim(0, 1)
+axes[1].set_xticks(steps)
+axes[1].grid(True, alpha=0.3)
+axes[1].legend(fontsize=8)
+
+plt.tight_layout()
+plt.show()
+```
+
+---
+
+## Contoh Aplikasi Nyata: *Delayed Recall* (Mengingat Informasi di $h_2$ hingga $t = 10$)
+
+Sekarang kita uji langsung klaim pada **catatan halaman 8** dalam sebuah eksperimen pelatihan nyata!
+
+**Skenario tugas (*Delayed Recall*):**
+
+- Setiap sampel berupa urutan panjang $T = 15$ angka (`seq_len = 15`).
+- Pada **langkah $t = 2$** (indeks Python `1`), kita sisipkan **sinyal penting** bernilai **`+1.0`** atau **`-1.0`** (kelas `1` atau `0`).
+- Pada **langkah $t = 3, \dots, 15$**, urutan diisi penuh oleh **noise acak** $\mathcal{N}(0, 0.5^2)$ sebagai pengganggu.
+- Di akhir urutan ($t = 15$), model harus menebak kembali **apakah sinyal di $t = 2$ tadi `+1` atau `-1`**!
+
+### Langkah 1: Membuat Dataset *Delayed Recall*
+
+Sel ini membangkitkan `800` sampel untuk *training* dan `200` sampel untuk *testing*.
+
+```{python}
+def make_delayed_recall_data(n_samples, seq_len=15, signal_idx=1, seed=42):
+    rng = np.random.RandomState(seed)
+    X = rng.randn(n_samples, seq_len, 1).astype(np.float32) * 0.5
+    labels = rng.randint(0, 2, size=n_samples)
+    signal_vals = np.where(labels == 1, 1.0, -1.0).astype(np.float32)
+    X[:, signal_idx, 0] = signal_vals
+    y = labels.astype(np.float32).reshape(-1, 1)
+    return torch.from_numpy(X), torch.from_numpy(y)
+
+X_tr, y_tr = make_delayed_recall_data(800, seq_len=15, signal_idx=1, seed=42)
+X_te, y_te = make_delayed_recall_data(200, seq_len=15, signal_idx=1, seed=99)
+
+print(f"Contoh 1 sampel (noise, SINYAL di idx=1, noise...):")
+print(np.round(X_tr[0, :6, 0].numpy(), 3), "... | label target:", int(y_tr[0].item()))
+```
+
+### Langkah 2: Mendefinisikan Kelas `SequenceClassifier` untuk RNN maupun GRU
+
+Satu kelas generik yang dapat memakai `nn.RNN` atau `nn.GRU` sesuai parameter `cell_type`, lalu meneruskan *hidden state* terakhir `out[:, -1, :]` ke lapisan linear `fc` (menghasilkan *logit* untuk klasifikasi biner).
+
+```{python}
+class SequenceClassifier(nn.Module):
+    def __init__(self, cell_type="gru", input_size=1, hidden_size=16):
+        super().__init__()
+        if cell_type == "gru":
+            self.rnn = nn.GRU(input_size, hidden_size, batch_first=True)
+        else:
+            self.rnn = nn.RNN(input_size, hidden_size, batch_first=True)
+        self.fc = nn.Linear(hidden_size, 1)
+
+    def forward(self, x):
+        out, _ = self.rnn(x)
+        return self.fc(out[:, -1, :])  # logit klasifikasi dari state terakhir
+```
+
+### Langkah 3: Melatih Kedua Model (Vanilla RNN vs GRU)
+
+Keduanya dilatih dengan **jumlah parameter tersembunyi, *optimizer* (Adam), *learning rate*, dan jumlah epoch yang persis sama** menggunakan `nn.BCEWithLogitsLoss()` (*binary cross-entropy* langsung dari logit agar stabil secara numerik).
+
+```{python}
+def train_classifier(cell_type, epochs=120, lr=1e-2):
+    torch.manual_seed(42)
+    model = SequenceClassifier(cell_type=cell_type, input_size=1, hidden_size=16)
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    loss_fn = nn.BCEWithLogitsLoss()
+
+    losses, test_accs = [], []
+    for epoch in range(1, epochs + 1):
+        opt.zero_grad()
+        logits = model(X_tr)
+        loss = loss_fn(logits, y_tr)
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+
+        with torch.no_grad():
+            preds = (torch.sigmoid(model(X_te)) >= 0.5).float()
+            acc = (preds == y_te).float().mean().item() * 100
+            test_accs.append(acc)
+
+    return losses, test_accs
+
+loss_rnn, acc_rnn = train_classifier("rnn")
+loss_gru, acc_gru = train_classifier("gru")
+
+print(f"Akurasi Uji Akhir Vanilla RNN : {acc_rnn[-1]:5.1f}%  (Loss akhir: {loss_rnn[-1]:.4f})")
+print(f"Akurasi Uji Akhir GRU         : {acc_gru[-1]:5.1f}%  (Loss akhir: {loss_gru[-1]:.4f})")
+```
+
+### Visualisasi Perbandingan Pelatihan Vanilla RNN vs GRU
+
+Grafik berikut membandingkan kurva *loss* (kiri) dan akurasi uji (kanan) sepanjang 120 epoch.
+
+```{python}
+#| fig-cap: "Perbandingan kinerja Vanilla RNN dan GRU pada tugas Delayed Recall (mengingat sinyal di t=2 setelah 13 langkah noise). GRU jauh lebih cepat belajar dan mencapai akurasi mendekati 100%."
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+
+ep = np.arange(1, len(loss_rnn) + 1)
+axes[0].plot(ep, loss_rnn, lw=2, color="crimson", label="Vanilla RNN")
+axes[0].plot(ep, loss_gru, lw=2, color="tab:blue", label="GRU")
+axes[0].set_title("Kurva Loss Pelatihan (BCE)")
+axes[0].set_xlabel("Epoch")
+axes[0].set_ylabel("Loss")
+axes[0].grid(True, alpha=0.3)
+axes[0].legend()
+
+axes[1].plot(ep, acc_rnn, lw=2, color="crimson", label=f"Vanilla RNN (akhir: {acc_rnn[-1]:.1f}%)")
+axes[1].plot(ep, acc_gru, lw=2, color="tab:blue", label=f"GRU (akhir: {acc_gru[-1]:.1f}%)")
+axes[1].axhline(50, color="gray", ls="--", lw=1, label="Tebak acak (50%)")
+axes[1].set_title("Akurasi Uji: Mengingat Sinyal di $t=2$")
+axes[1].set_xlabel("Epoch")
+axes[1].set_ylabel("Akurasi (%)")
+axes[1].set_ylim(40, 105)
+axes[1].grid(True, alpha=0.3)
+axes[1].legend(fontsize=8)
+
+plt.tight_layout()
+plt.show()
+```

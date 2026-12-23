@@ -1,0 +1,383 @@
+# *Backpropagation* & Kalkulus Matriks (1 Layer NN) {#sec-backprop}
+
+Bab ini merupakan digitalisasi lengkap, **penurunan matematis runut**, dan **implementasi langsung dengan Python** dari catatan tangan baru **`catatan_NN_baru.pdf`** (halaman 1–6, bertanggal **23 Desember 2026**). Fokus utamanya adalah membedah bagaimana gradien $\frac{\partial L}{\partial W}$ dan $\frac{\partial L}{\partial b}$ diturunkan baik dalam **notasi indeks**, **matriks Jacobian**, **tensor orde-3** ($\delta_{ij}x_k$), maupun **bentuk *outer product*** yang rapi ($\nabla_W L = e x^\top$).
+
+---
+
+## Setup 1 Layer Neural Network dan Fungsi *Loss* (Hal. 1)
+
+Misalkan sebuah lapisan tunggal memiliki masukan $\vec{x} \in \mathbb{R}^m$, bobot $W \in \mathbb{R}^{n \times m}$, bias $\vec{b} \in \mathbb{R}^n$, dan keluaran $\hat{y} \in \mathbb{R}^n$:
+
+$$
+\begin{aligned}
+\vec{z} &= W\vec{x} + \vec{b} \in \mathbb{R}^n \\
+\hat{y} &= \sigma(\vec{z}) = \sigma\!\left(W\vec{x} + \vec{b}\right) \in \mathbb{R}^n \\
+L &= \frac{1}{2} \sum_{i=1}^{n} \left(\hat{y}_i - y_i\right)^2 \in \mathbb{R}
+\end{aligned}
+$$ {#eq-bp-1layer}
+
+::: {.callout-note}
+## Klarifikasi Dimensi $W$ (Hal. 1 vs Hal. 2–5)
+Pada baris pertama halaman 1 tertulis *"W dimensi $m \times n$"*, namun di seluruh penurunan berikutnya (halaman 2, 3, dan 5) digunakan:
+$$
+z_i = \sum_{p=1}^{m} W_{ip} x_p + b_i \;\;(i = 1, \dots, n), \qquad \frac{\partial L}{\partial W} \in \mathbb{R}^{n \times m}, \qquad \frac{\partial L}{\partial z} \in \mathbb{R}^{n \times 1}, \qquad x^\top \in \mathbb{R}^{1 \times m}.
+$$
+Jadi agar seluruh perkalian matriks konsisten dari awal hingga akhir, kita menetapkan: **$\vec{x} \in \mathbb{R}^m$**, **$\vec{z}, \vec{b}, \hat{y}, y \in \mathbb{R}^n$**, dan **$W \in \mathbb{R}^{n \times m}$**.
+:::
+
+**Tujuan:** Mencari turunan fungsi *loss* terhadap setiap bobot dan bias, yaitu $\dfrac{\partial L}{\partial W_{ij}}$ dan $\dfrac{\partial L}{\partial b_i}$.
+
+---
+
+## Penurunan per Elemen & Matriks Jacobian (Hal. 1–2)
+
+Dengan aturan rantai (*chain rule*), pengaruh perubahan bobot $W_{ij}$ terhadap *loss* $L$ melewati tiga tahap:
+
+$$
+\frac{\partial L}{\partial W_{ij}}
+=
+\underbrace{\frac{\partial L}{\partial \hat{y}_i}}_{(1)}
+\cdot
+\underbrace{\frac{\partial \hat{y}_i}{\partial z_i}}_{(2)}
+\cdot
+\underbrace{\frac{\partial z_i}{\partial W_{ij}}}_{(3)}
+$$ {#eq-bp-chain-elem}
+
+Mari kita hitung satu per satu ketiga faktor tersebut:
+
+### Faktor (1): Turunan *Loss* terhadap Keluaran $\hat{y}_i$
+
+Karena $L = \frac{1}{2}\sum_{k=1}^n (\hat{y}_k - y_k)^2$, hanya suku $k = i$ yang bergantung pada $\hat{y}_i$:
+
+$$
+\frac{\partial L}{\partial \hat{y}_i}
+= \frac{1}{2} \cdot 2(\hat{y}_i - y_i)
+= \hat{y}_i - y_i
+$$
+
+::: {.callout-note}
+## Catatan Kecil Halaman 3 PDF
+Pada halaman 3 catatan tertulis faktor $\frac{1}{2}$ di depan vektor $\frac{\partial L}{\partial \hat{y}}$. Untuk $L = \frac{1}{2}\sum (\hat{y}_i - y_i)^2$, faktor $\frac{1}{2}$ **sudah saling meniadakan** dengan pangkat $2$ saat diturunkan, sehingga $\frac{\partial L}{\partial \hat{y}_i} = \hat{y}_i - y_i$ (tanpa $\frac{1}{2}$).
+:::
+
+### Faktor (2): Matriks Jacobian $\dfrac{\partial \hat{y}}{\partial \vec{z}}$
+
+Secara umum, turunan vektor $\hat{y} \in \mathbb{R}^n$ terhadap vektor $\vec{z} \in \mathbb{R}^n$ adalah **matriks Jacobian** berukuran $n \times n$:
+
+$$
+\frac{\partial \hat{y}}{\partial \vec{z}}
+=
+\begin{pmatrix}
+\frac{\partial \sigma(z_1)}{\partial z_1} & \frac{\partial \sigma(z_1)}{\partial z_2} & \cdots & \frac{\partial \sigma(z_1)}{\partial z_n} \\
+\frac{\partial \sigma(z_2)}{\partial z_1} & \frac{\partial \sigma(z_2)}{\partial z_2} & \cdots & \frac{\partial \sigma(z_2)}{\partial z_n} \\
+\vdots & \vdots & \ddots & \vdots \\
+\frac{\partial \sigma(z_n)}{\partial z_1} & \frac{\partial \sigma(z_n)}{\partial z_2} & \cdots & \frac{\partial \sigma(z_n)}{\partial z_n}
+\end{pmatrix}
+$$
+
+Karena fungsi aktivasi $\sigma(\cdot)$ diterapkan **elemen demi elemen**, nilai $\hat{y}_i = \sigma(z_i)$ **tidak bergantung** pada $z_j$ untuk $i \ne j$. Akibatnya seluruh elemen luar diagonal bernilai nol ($\frac{\partial \sigma(z_i)}{\partial z_j} = 0$), sehingga Jacobian mereduksi menjadi **matriks diagonal**:
+
+$$
+\frac{\partial \hat{y}}{\partial \vec{z}}
+=
+\begin{pmatrix}
+\sigma'(z_1) & 0 & \cdots & 0 \\
+0 & \sigma'(z_2) & \cdots & 0 \\
+\vdots & \vdots & \ddots & \vdots \\
+0 & 0 & \cdots & \sigma'(z_n)
+\end{pmatrix}
+= \operatorname{diag}\!\big(\sigma'(z_1), \dots, \sigma'(z_n)\big)
+$$ {#eq-bp-jacobian-diag}
+
+### Faktor (3): Turunan $z_i$ terhadap $W_{ij}$ dan $b_i$
+
+Tuliskan komponen ke-$i$ dari $\vec{z} = W\vec{x} + \vec{b}$ secara eksplisit:
+
+$$
+z_i = \sum_{p=1}^{m} W_{ip} x_p + b_i
+$$
+
+Maka saat diturunkan terhadap $W_{ij}$ (hanya suku $p = j$ yang bertahan) dan terhadap $b_i$:
+
+$$
+\frac{\partial z_i}{\partial W_{ij}} = x_j, \qquad \frac{\partial z_i}{\partial b_i} = 1
+$$
+
+### Hasil Akhir per Elemen dan Bentuk Matriks
+
+Gabungkan ketiga faktor (1), (2), dan (3):
+
+$$
+\frac{\partial L}{\partial W_{ij}} = (\hat{y}_i - y_i)\,\sigma'(z_i)\,x_j,
+\qquad
+\frac{\partial L}{\partial b_i} = (\hat{y}_i - y_i)\,\sigma'(z_i)
+$$
+
+Definisikan **vektor error** $\vec{e} \in \mathbb{R}^n$ dengan komponen:
+
+$$
+e_i = \frac{\partial L}{\partial z_i} = (\hat{y}_i - y_i)\,\sigma'(z_i)
+$$
+
+Maka dalam **notasi matriks** yang sangat ringkas (sesuai kotak pada halaman 2 PDF):
+
+$$
+\boxed{\frac{\partial L}{\partial W} = \vec{e}\,\vec{x}^\top},
+\qquad
+\boxed{\frac{\partial L}{\partial \vec{b}} = \vec{e}}
+$$ {#eq-bp-matrix-grad}
+
+Verifikasi per elemen: $(\vec{e}\,\vec{x}^\top)_{ij} = e_i x_j = (\hat{y}_i - y_i)\,\sigma'(z_i)\,x_j$. $\checkmark$
+
+---
+
+## Konvensi Kalkulus Matriks & Tensor Orde-3 (Hal. 3 & 5)
+
+Dalam literatur *Machine Learning / Deep Learning*, dipakai **konvensi bentuk keluaran** agar gradien selalu cocok untuk pembaruan $W \leftarrow W - \eta \frac{\partial L}{\partial W}$:
+
+| Jenis Turunan | Bentuk Hasil | Contoh |
+|---|---|---|
+| Skalar $\div$ Vektor | **Vektor** ($n \times 1$) | $\nabla_{\hat{y}} L = \frac{\partial L}{\partial \hat{y}} \in \mathbb{R}^{n \times 1}$ |
+| Skalar $\div$ Matriks | **Matriks** ($n \times m$) | $\nabla_W L = \frac{\partial L}{\partial W} \in \mathbb{R}^{n \times m}$ |
+| Vektor $\div$ Vektor | **Matriks** ($n \times n$, *Jacobian*) | $J_{ij} = \frac{\partial \hat{y}_i}{\partial z_j}$ |
+| Vektor $\div$ Matriks | **Tensor orde-3** ($n \times n \times m$) | $\frac{\partial z_i}{\partial W_{jk}} = \delta_{ij}\,x_k$ |
+
+Di sini $\delta_{ij}$ adalah **delta Kronecker** ($\delta_{ij} = 1$ jika $i = j$, dan $0$ jika $i \ne j$).
+
+### Mengapa Perkalian Matriks Naif dengan Tensor Orde-3 Gagal? (Hal. 5)
+
+Jika kita memaksakan perkalian berjejer biasa:
+
+$$
+\underbrace{\frac{\partial L}{\partial W}}_{n \times m}
+\;\stackrel{?}{=}\;
+\underbrace{\left(\frac{\partial \hat{y}}{\partial z}\right)^\top}_{n \times n}
+\underbrace{\frac{\partial L}{\partial \hat{y}}}_{n \times 1}
+\underbrace{\frac{\partial z}{\partial W}}_{n \times n \times m}
+\qquad (\text{✗ tidak valid sebagai perkalian matriks 2D!})
+$$
+
+Ada **dua cara elegan dan benar** untuk menyelesaikannya (sebagaimana ditulis pada halaman 5):
+
+1. **Solusi 1 — Notasi Indeks (*Einstein Summation*):**
+   $$
+   \frac{\partial L}{\partial W_{ab}}
+   = \sum_{i=1}^{n} \sum_{r=1}^{n} \frac{\partial L}{\partial \hat{y}_i} \frac{\partial \hat{y}_i}{\partial z_r} \frac{\partial z_r}{\partial W_{ab}}
+   = \sum_{r=1}^{n} \frac{\partial L}{\partial z_r} \underbrace{\frac{\partial z_r}{\partial W_{ab}}}_{\delta_{ra}\,x_b}
+   = \frac{\partial L}{\partial z_a}\, x_b
+   $$
+   Karena $\delta_{ra} = 0$ kecuali saat $r = a$, penjumlahan terhadap $r$ langsung menyisakan **satu suku saja**: $e_a x_b$.
+
+2. **Solusi 2 — Bentuk *Outer Product* (yang dipakai di implementasi ML/DL):**
+   $$
+   \frac{\partial L}{\partial \vec{z}} = \left(\frac{\partial \hat{y}}{\partial \vec{z}}\right)^\top \frac{\partial L}{\partial \hat{y}} \in \mathbb{R}^{n \times 1},
+   \qquad
+   \frac{\partial L}{\partial W} = \underbrace{\frac{\partial L}{\partial \vec{z}}}_{n \times 1} \underbrace{\vec{x}^\top}_{1 \times m} \in \mathbb{R}^{n \times m}
+   $$
+
+---
+
+## Siklus Lengkap *Forward*, *Backward*, dan *Update* (Hal. 4)
+
+```{mermaid}
+flowchart LR
+    subgraph FWD["1. Forward Pass"]
+        X1["x"] -->|"W, b"| Z1["z = Wx + b"] --> Y1["ŷ = σ(z)"] -->|"L(·, y)"| L1["L"]
+    end
+```
+
+```{mermaid}
+flowchart RL
+    subgraph BWD["2. Backward Pass"]
+        L2["L"] -->|"∂L/∂ŷ"| Y2["ŷ"] -->|"eᵢ = (∂L/∂ŷᵢ)σ'(zᵢ)"| Z2["z"]
+        Z2 -->|"∂L/∂W = e xᵀ"| W2["W"]
+        Z2 -->|"∂L/∂b = e"| B2["b"]
+    end
+```
+
+Setelah gradien dihitung, parameter diperbarui (*update*) menggunakan *learning rate* $\eta_1, \eta_2 > 0$ (umumnya $\eta_1 = \eta_2 = \eta$):
+
+$$
+W_{\text{baru}} = W_{\text{lama}} - \eta_1 \frac{\partial L}{\partial W},
+\qquad
+\vec{b}_{\text{baru}} = \vec{b}_{\text{lama}} - \eta_2 \frac{\partial L}{\partial \vec{b}}
+$$
+
+---
+
+## Ringkasan Aturan Rantai: Skalar → Vektor → Matriks (Hal. 6)
+
+| Level | Komposisi | Rumus Aturan Rantai |
+|---|---|---|
+| **Skalar** | $L(y(x))$ | $\dfrac{dL}{dx} = \dfrac{dL}{dy}\dfrac{dy}{dx}$ |
+| **Vektor** | $L(\vec{y}(\vec{x}))$ | $\nabla_{\vec{x}} L = \left(\dfrac{\partial \vec{y}}{\partial \vec{x}}\right)^\top \nabla_{\vec{y}} L$ |
+| **Matriks** | $L(\vec{z}(W)),\;\; \vec{z} = W\vec{x}$ | $\nabla_W L = \left(\nabla_{\vec{z}} L\right)\,\vec{x}^\top$ |
+
+---
+
+## Implementasi Python Bertahap
+
+### Langkah 1: Inisialisasi Data dan Parameter ($n = 3$, $m = 2$)
+
+Sel ini menyiapkan vektor masukan $\vec{x} \in \mathbb{R}^2$, target $\vec{y} \in \mathbb{R}^3$, matriks bobot $W \in \mathbb{R}^{3 \times 2}$, dan bias $\vec{b} \in \mathbb{R}^3$ dalam presisi ganda `float64`.
+
+```{python}
+import numpy as np
+import torch
+import matplotlib.pyplot as plt
+
+np.random.seed(42)
+
+# Dimensi: m = 2 fitur input, n = 3 neuron output
+x = np.array([1.2, -0.7], dtype=np.float64)
+y = np.array([0.8, -0.3, 0.5], dtype=np.float64)
+
+W = np.array([
+    [ 0.4, -0.2],
+    [ 0.1,  0.6],
+    [-0.5,  0.3],
+], dtype=np.float64)
+b = np.array([0.05, -0.10, 0.20], dtype=np.float64)
+
+print(f"Bentuk x: {x.shape}, y: {y.shape}, W: {W.shape}, b: {b.shape}")
+```
+
+### Langkah 2: *Forward Pass* Manual (Sesuai @eq-bp-1layer)
+
+Sel ini menghitung $\vec{z} = W\vec{x} + \vec{b}$, aktivasi $\hat{y} = \tanh(\vec{z})$, dan fungsi *loss* $L = \frac{1}{2}\sum_{i=1}^n (\hat{y}_i - y_i)^2$.
+
+```{python}
+z = W @ x + b
+y_hat = np.tanh(z)
+L = 0.5 * np.sum((y_hat - y) ** 2)
+
+print("z     =", np.round(z, 6))
+print("y_hat =", np.round(y_hat, 6))
+print(f"Loss L = {L:.6f}")
+```
+
+### Langkah 3: *Backward Pass* dengan 3 Cara (Indeks, Tensor Orde-3, dan *Outer Product*)
+
+Sel ini menghitung $\frac{\partial L}{\partial W}$ dan $\frac{\partial L}{\partial \vec{b}}$ menggunakan tiga cara berbeda dari catatan:
+
+1. **Loop indeks per elemen:** $\frac{\partial L}{\partial W_{ij}} = (\hat{y}_i - y_i)\sigma'(z_i)x_j$.
+2. **Tensor orde-3 + *Einstein summation* (`np.einsum`):** membangun $\frac{\partial z_r}{\partial W_{ab}} = \delta_{ra}x_b$ berukuran `(n, n, m)` secara eksplisit, lalu mengkontraksinya dengan `e`.
+3. ***Outer product* matriks bersih:** $\frac{\partial L}{\partial W} = \vec{e}\,\vec{x}^\top$ (`np.outer(e, x)`).
+
+```{python}
+# Turunan aktivasi tanh'(z) = 1 - tanh(z)^2
+sigma_prime = 1.0 - y_hat ** 2
+
+# Faktor (1): dL / dy_hat
+dL_dyhat = y_hat - y
+
+# Faktor (2): Matriks Jacobian diagonal (n x n)
+J = np.diag(sigma_prime)
+
+# Vektor error: e = J^T @ dL_dyhat = (y_hat - y) * sigma'(z)
+e = J.T @ dL_dyhat
+
+# Cara 1: Loop indeks eksplisit
+n, m = W.shape
+dW_loop = np.zeros_like(W)
+for i in range(n):
+    for j in range(m):
+        dW_loop[i, j] = (y_hat[i] - y[i]) * sigma_prime[i] * x[j]
+
+# Cara 2: Tensor orde-3 dz/dW berukuran (n, n, m) dengan delta Kronecker
+dz_dW = np.zeros((n, n, m), dtype=np.float64)
+for r in range(n):
+    for a in range(n):
+        for k in range(m):
+            dz_dW[r, a, k] = (1.0 if r == a else 0.0) * x[k]
+dW_einsum = np.einsum("r,rak->ak", e, dz_dW)
+
+# Cara 3: Outer product bersih dL/dW = e x^T
+dW_outer = np.outer(e, x)
+db_manual = e.copy()
+
+print("e = dL/dz =", np.round(e, 6))
+print("\ndL/dW (outer product):\n", np.round(dW_outer, 6))
+print("Selisih loop vs outer   :", np.max(np.abs(dW_loop - dW_outer)))
+print("Selisih einsum vs outer :", np.max(np.abs(dW_einsum - dW_outer)))
+```
+
+### Langkah 4: Verifikasi dengan PyTorch `autograd` dan *Finite Difference*
+
+Sel ini memverifikasi hasil manual kita terhadap:
+1. **`torch.autograd`** (memanggil `L_pt.backward()` lalu membaca `W_pt.grad` dan `b_pt.grad`),
+2. **Beda hingga sentral (*finite difference*)** $\frac{L(W_{ij}+\varepsilon) - L(W_{ij}-\varepsilon)}{2\varepsilon}$ sebagai bukti numerik independen.
+
+```{python}
+# Verifikasi dengan PyTorch autograd
+x_pt = torch.tensor(x, dtype=torch.float64)
+y_pt = torch.tensor(y, dtype=torch.float64)
+W_pt = torch.tensor(W, dtype=torch.float64, requires_grad=True)
+b_pt = torch.tensor(b, dtype=torch.float64, requires_grad=True)
+
+z_pt = W_pt @ x_pt + b_pt
+yhat_pt = torch.tanh(z_pt)
+L_pt = 0.5 * torch.sum((yhat_pt - y_pt) ** 2)
+L_pt.backward()
+
+# Verifikasi dengan finite difference
+eps = 1e-7
+dW_fd = np.zeros_like(W)
+for i in range(n):
+    for j in range(m):
+        Wp, Wm = W.copy(), W.copy()
+        Wp[i, j] += eps
+        Wm[i, j] -= eps
+        Lp = 0.5 * np.sum((np.tanh(Wp @ x + b) - y) ** 2)
+        Lm = 0.5 * np.sum((np.tanh(Wm @ x + b) - y) ** 2)
+        dW_fd[i, j] = (Lp - Lm) / (2 * eps)
+
+print(f"Selisih maks dW (manual vs PyTorch autograd) : {np.max(np.abs(dW_outer - W_pt.grad.numpy())):.3e}")
+print(f"Selisih maks db (manual vs PyTorch autograd) : {np.max(np.abs(db_manual - b_pt.grad.numpy())):.3e}")
+print(f"Selisih maks dW (manual vs finite difference): {np.max(np.abs(dW_outer - dW_fd)):.3e}")
+```
+
+### Langkah 5: Menjalankan Siklus *Forward → Backward → Update* Berulang
+
+Sel ini menjalankan 60 iterasi pembaruan manual $W \leftarrow W - \eta \frac{\partial L}{\partial W}$ dan $\vec{b} \leftarrow \vec{b} - \eta \frac{\partial L}{\partial \vec{b}}$ (tanpa `torch.optim`!) untuk memperlihatkan bahwa *loss* $L$ benar-benar turun mendekati nol.
+
+```{python}
+W_cur, b_cur = W.copy(), b.copy()
+eta = 0.2
+bp_losses = []
+
+for step in range(1, 61):
+    # Forward
+    z_c = W_cur @ x + b_cur
+    yhat_c = np.tanh(z_c)
+    loss_c = 0.5 * np.sum((yhat_c - y) ** 2)
+    bp_losses.append(loss_c)
+
+    # Backward
+    e_c = (yhat_c - y) * (1.0 - yhat_c ** 2)
+    dW_c = np.outer(e_c, x)
+    db_c = e_c
+
+    # Update
+    W_cur = W_cur - eta * dW_c
+    b_cur = b_cur - eta * db_c
+
+    if step in (1, 10, 30, 60):
+        print(f"Iterasi {step:2d} | Loss: {loss_c:.6e} | y_hat: {np.round(yhat_c, 4)}")
+
+print("\nTarget y :", y)
+```
+
+### Visualisasi Penurunan *Loss* Hasil Backpropagation Manual
+
+```{python}
+#| fig-cap: "Penurunan loss L selama 60 langkah update manual W ← W − η(e xᵀ) dan b ← b − ηe (tanpa optimizer otomatis)."
+plt.figure(figsize=(7.2, 3.4))
+plt.semilogy(range(1, 61), bp_losses, lw=2, color="tab:green")
+plt.title("Konvergensi Backpropagation Manual (1 Layer NN)")
+plt.xlabel("Iterasi")
+plt.ylabel("Loss $L$ (skala log)")
+plt.grid(True, which="both", alpha=0.3)
+plt.tight_layout()
+plt.show()
+```

@@ -1,0 +1,47 @@
+project:
+  type: book
+  output-dir: _book
+  resources:
+    - slides-nn-ke-gnn.html
+
+book:
+  title: "Catatan Neural Networks & PINNs"
+  subtitle: "Penurunan Rumus Detail dan Implementasi Python dari Catatan Tangan"
+  author: "Alief Hisyam"
+  date: "2026-08-20"
+  chapters:
+    - index.qmd
+    - 01-konsep-nn.qmd
+    - 01b-backprop-kalkulus-matriks.qmd
+    - 02-pinns-dasar.qmd
+    - 03-collocation-dan-tantangan.qmd
+    - 04-rnn.qmd
+    - 05-gru.qmd
+    - 06-gnn.qmd
+    - 07-slide-nn-ke-gnn.qmd
+
+lang: id
+
+execute:
+  echo: true
+  warning: false
+  message: false
+  freeze: auto
+
+jupyter: python3
+
+format:
+  html:
+    theme:
+      light: cosmo
+      dark: darkly
+    css: styles.css
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    html-math-method: mathjax
+    fig-align: center
+    fig-dpi: 150

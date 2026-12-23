@@ -1,0 +1,48 @@
+# Kata Pengantar {.unnumbered}
+
+Buku ini merupakan digitalisasi, **penurunan rumus secara runut dan detail**, serta **implementasi langsung dalam Python** (NumPy & PyTorch) dari catatan tangan pada file `catatan_NN_saya.pdf` (bertanggal **17 Agustus 2026** dan **20 Agustus 2026**) serta `catatan_NN_baru.pdf` (**23 Desember 2026**).
+
+::: {.callout-note}
+## Cakupan Buku
+Sesuai permintaan, bagian **SINDy** (*Sparse Identification of Nonlinear Dynamics*, yang berada pada bagian bawah halaman 5 dan seluruh halaman 6 PDF) **belum disertakan** dalam versi ini. Semua topik lain dari halaman 1–5 dan 7–8 dijabarkan lengkap beserta contoh kode yang langsung dieksekusi saat proses render Quarto.
+:::
+
+## Peta Materi terhadap File PDF
+
+| Bab | Topik | Sumber Halaman PDF | Inti Pembahasan |
+|---|---|---|---|
+| **Bab 1** | Konsep Neural Network sebagai *Trial Function* (*Ansatz*) | `saya` Hal. 4–5 | Satu *hidden layer*, ekspansi 3 neuron, MLP $L$-layer, komposisi abstrak $f_{L+1} \circ \dots \circ f_1(\vec{x})$ |
+| **Bab 2** | *Backpropagation* & Kalkulus Matriks (1 Layer NN) | `baru` Hal. 1–6 | Aturan rantai indeks vs matriks, Jacobian diagonal, tensor orde-3 ($\delta_{ij}x_k$), *outer product* $ex^\top$, diagram *forward–backward–update* |
+| **Bab 3** | *Physics-Informed Neural Networks* (PINNs) | `saya` Hal. 1–2 | Residual PDE panas 1D, alasan pengkuadratan residual, loss $\mathcal{L}_{\text{PDE}}, \mathcal{L}_{\text{BC}}, \mathcal{L}_{\text{IC}}$, implementasi PyTorch |
+| **Bab 4** | *Collocation Points* & Tantangan Vanilla PINNs | `saya` Hal. 3 & 5 | Perbandingan numerik klasik vs PINNs, distribusi *sampling* (Uniform, Random, LHS, Sobol, Adaptif di $x=0{,}2$), ketidakseimbangan bobot loss |
+| **Bab 5** | *Recurrent Neural Network* (RNN) | `saya` Hal. 7 | Peta jalan *sequence model*, persamaan RNN sederhana, *unrolling* $x_1, x_2, x_3$, penurunan BPTT & *vanishing gradient* |
+| **Bab 6** | *Gated Recurrent Unit* (GRU) | `saya` Hal. 8 | Intuisi campuran informasi lama & baru, notasi Hadamard ($\odot$), *update/reset gate*, bukti *gradient highway* vs RNN |
+| **Bab 7** | *Graph Neural Networks* (GNN & GCN) | Tambahan | *Graph Laplacian*, normalisasi graf, transformasi MLP → GCN ($\hat{A}HW+B$), *over-smoothing*, dan klasifikasi simpul |
+
+## Diagram Alur Besar Materi
+
+```{mermaid}
+flowchart LR
+    A["Konsep NN<br/>(Trial Function / Ansatz)"] --> BP["Backpropagation<br/>(Kalkulus Matriks)"]
+    BP --> B["PINNs<br/>(PDE + BC/IC → Residual Loss)"]
+    B --> C["Collocation & Tantangan<br/>(Sampling & Loss Balancing)"]
+    BP --> D["RNN<br/>(Model Sekuensial & BPTT)"]
+    D --> E["GRU<br/>(Update & Reset Gate)"]
+    BP --> F["GNN / GCN<br/>(Graf, Laplacian & Over-Smoothing)"]
+```
+
+## Verifikasi Lingkungan Python
+
+Seluruh kode dalam buku ini dieksekusi langsung menggunakan lingkungan Python proyek (`.venv`).
+
+```{python}
+import sys
+import numpy as np
+import torch
+import matplotlib
+
+print(f"Python     : {sys.version.split()[0]}")
+print(f"NumPy      : {np.__version__}")
+print(f"PyTorch    : {torch.__version__}")
+print(f"Matplotlib : {matplotlib.__version__}")
+```

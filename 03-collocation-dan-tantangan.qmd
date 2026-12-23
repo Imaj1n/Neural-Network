@@ -1,0 +1,253 @@
+# *Collocation Points* & Tantangan *Vanilla* PINNs {#sec-collocation}
+
+Bab ini menggabungkan catatan tangan **halaman 3** (perbandingan numerik biasa vs PINNs serta keterbatasan *Vanilla* PINNs) dan **halaman 5** (bertanggal **20 Agustus 2026**, strategi pemilihan *collocation points*).
+
+---
+
+## Metode Numerik Biasa vs PINNs (Hal. 3)
+
+Pada catatan halaman 3, kedua paradigma penyelesaian PDE diringkas sebagai berikut:
+
+1. **Metode Numerik Biasa** (misalnya *Finite Difference Method* / FDM):
+   $$
+   u(x, t) \iff \{u_{ij}\} \;\text{(diskretisasi *grid*)} \;\longrightarrow\; A\mathbf{u} = \mathbf{B} \quad \text{atau sistem non-linear } F(\mathbf{u}) = \mathbf{0}
+   $$
+   Turunan diganti aproksimasi selisih titik tetangga (misalnya $\frac{\partial^2 u}{\partial x^2} \approx \frac{u_{i+1,j} - 2u_{i,j} + u_{i-1,j}}{\Delta x^2}$), lalu solusi dicari pada titik-titik diskret tetap $\{u_{ij}\}$.
+
+2. **PINNs:**
+   $$
+   u(x, t) \iff u_\theta(x, t) \;\longrightarrow\; F(u_\theta) \iff r_\theta
+   $$
+   $$
+   \theta^* = \arg\min_{\theta} \left\| r_\theta \right\|^2 \quad \text{(optimasi)}
+   $$
+   Solusi bersifat **kontinu** dan terdiferensiasi di mana saja dalam domain karena direpresentasikan sebagai jaringan saraf $u_\theta(x, t)$.
+
+| Aspek | Numerik Biasa (FDM / FEM) | PINNs |
+|---|---|---|
+| Representasi solusi | Nilai diskret $\{u_{ij}\}$ di *grid* | Fungsi kontinu $u_\theta(x, t)$ |
+| Cara memperoleh solusi | Pecahkan $Au = B$ atau $F(u) = 0$ | Optimasi $\theta^* = \arg\min_\theta \|r_\theta\|^2$ |
+| Turunan | Pendekatan beda hingga / fungsi basis | *Automatic differentiation* eksak |
+| Ketergantungan *mesh* | Membutuhkan *mesh* terstruktur | *Mesh-free* (*collocation points*) |
+
+---
+
+## Strategi *Sampling* *Collocation Points* (Hal. 5)
+
+Titik kolokasi $(x_i, t_i)$ adalah titik-titik tempat **fungsi residual** $r_\theta(x_i, t_i)$ dan **fungsi *loss*** dievaluasi. Berikut lima strategi distribusi yang disebut dalam catatan:
+
+1. **Uniform (*grid* teratur):** titik dibagi rata membentuk kisi $m \times m$. Mudah, tetapi boros pada dimensi tinggi.
+2. **Random (Monte Carlo):** titik ditarik bebas dari distribusi seragam $\mathcal{U}(0, 1)^2$. Cepat, tetapi bisa muncul area kosong (*clumping*).
+3. **Latin Hypercube Sampling (LHS):** tiap sumbu dibagi menjadi $N$ interval (strata) sama besar $\left[\frac{k}{N}, \frac{k+1}{N}\right)$, lalu diambil tepat satu titik per strata dan diacak lintas dimensi (`np.random.permutation`).
+4. **Sobol (*quasi-random low-discrepancy*):** barisan deterministik/diacak (`SobolEngine`) yang mengisi ruang secara jauh lebih merata dibanding acak murni.
+5. **Adaptive Sampling (Residual-Based):** probabilitas memilih kandidat titik sebanding dengan besarnya residual:
+   $$
+   p(x_i, t_i) = \frac{|r(x_i, t_i)|}{\sum_{j=1}^{M} |r(x_j, t_j)|}
+   $$
+   sehingga area bergradien tajam (misalnya $x = 0{,}2$ seperti di catatan halaman 5) otomatis menerima lebih banyak titik kolokasi.
+
+### Langkah 1: Membangkitkan Titik Uniform, Random, LHS, dan Sobol
+
+Sel ini membuat $N = 256$ titik pada domain $[0, 1]^2$ untuk empat strategi pertama.
+
+```{python}
+import numpy as np
+import torch
+import matplotlib.pyplot as plt
+
+np.random.seed(42)
+N = 256
+
+# 1. Uniform grid (16 x 16 = 256)
+g = np.linspace(0.03, 0.97, 16)
+Xg, Tg = np.meshgrid(g, g)
+pts_uniform = np.column_stack([Xg.ravel(), Tg.ravel()])
+
+# 2. Random uniform (Monte Carlo)
+pts_random = np.random.rand(N, 2)
+
+# 3. Latin Hypercube Sampling (LHS)
+def lhs_2d(n):
+    pts = np.zeros((n, 2))
+    for d in range(2):
+        perm = np.random.permutation(n)
+        pts[:, d] = (perm + np.random.rand(n)) / n
+    return pts
+
+pts_lhs = lhs_2d(N)
+
+# 4. Sobol sequence (low-discrepancy) menggunakan PyTorch SobolEngine
+sobol = torch.quasirandom.SobolEngine(dimension=2, scramble=True, seed=42)
+pts_sobol = sobol.draw(N).numpy()
+
+print("Bentuk array tiap metode:", pts_uniform.shape, pts_random.shape, pts_lhs.shape, pts_sobol.shape)
+```
+
+### Langkah 2: Membangkitkan Titik *Adaptive Sampling* di Sekitar $x = 0.2$
+
+Sel ini menyimulasikan fungsi solusi yang memiliki lonjakan tajam $u(x) = \tanh\!\left(\frac{x - 0.2}{\varepsilon}\right)$. Besar gradiennya $\left|\frac{\partial u}{\partial x}\right| = \frac{1}{\varepsilon}\operatorname{sech}^2\!\left(\frac{x-0.2}{\varepsilon}\right)$ dipakai sebagai proksi residual untuk menghitung bobot probabilitas `probs`. Separuh titik ($N/2$) disebar merata sebagai jangkar global, sedangkan separuh lainnya ditarik berdasarkan `probs` sehingga terkonsentrasi di sekitar $x = 0.2$.
+
+```{python}
+def sharp_residual_proxy(x, t, eps=0.04):
+    return (1.0 / eps) * (1.0 / np.cosh((x - 0.2) / eps)) ** 2
+
+pool = np.random.rand(4000, 2)
+weights = sharp_residual_proxy(pool[:, 0], pool[:, 1])
+probs = weights / weights.sum()
+
+n_base = N // 2
+n_adapt = N - n_base
+idx_adapt = np.random.choice(len(pool), size=n_adapt, replace=False, p=probs)
+pts_adapt = np.vstack([np.random.rand(n_base, 2), pool[idx_adapt]])
+
+near_02 = np.mean(np.abs(pts_adapt[:, 0] - 0.2) < 0.08) * 100
+print(f"Proporsi titik dalam |x - 0.2| < 0.08 : {near_02:.1f}% (acak biasa hanya ~16%)")
+```
+
+### Visualisasi Perbandingan 5 Strategi *Sampling*
+
+Kode berikut hanya menampilkan sebaran kelima strategi dalam satu baris grafik.
+
+```{python}
+#| fig-cap: "Perbandingan distribusi titik kolokasi (N=256) pada domain (x, t) ∈ [0, 1] × [0, 1]: Uniform, Random, LHS, Sobol, dan Adaptive Sampling di sekitar x = 0.2."
+methods = [
+    ("Uniform Grid", pts_uniform),
+    ("Random (Monte Carlo)", pts_random),
+    ("Latin Hypercube (LHS)", pts_lhs),
+    ("Sobol Sequence", pts_sobol),
+    ("Adaptive (tajam di $x=0.2$)", pts_adapt),
+]
+
+fig, axes = plt.subplots(1, 5, figsize=(15, 3.1), sharey=True)
+for ax, (name, pts) in zip(axes, methods):
+    ax.scatter(pts[:, 0], pts[:, 1], s=10, alpha=0.75, color="steelblue")
+    if "Adaptive" in name:
+        ax.axvline(0.2, color="crimson", ls="--", lw=1.2, label="$x=0.2$")
+        ax.legend(fontsize=7, loc="upper right")
+    ax.set_title(name, fontsize=9)
+    ax.set_xlabel("$x$")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.grid(True, alpha=0.25)
+axes[0].set_ylabel("$t$")
+
+plt.tight_layout()
+plt.show()
+```
+
+---
+
+## Tantangan *Vanilla* PINNs (Hal. 3)
+
+Catatan halaman 3 mencatat **dua masalah utama** yang membuat *Vanilla* PINNs kurang efektif pada PDE yang sulit:
+
+### 1. *Loss Term* Tidak Seimbang
+
+Pada fungsi *loss*:
+$$
+\mathcal{L}(\theta) = \lambda_{\text{PDE}}\mathcal{L}_{\text{PDE}} + \lambda_{\text{BC}}\mathcal{L}_{\text{BC}} + \lambda_{\text{IC}}\mathcal{L}_{\text{IC}}
+$$
+arah pembaruan bobot dikendalikan oleh **jumlah vektor gradien**:
+$$
+\nabla_\theta \mathcal{L} = \lambda_{\text{PDE}}\nabla_\theta\mathcal{L}_{\text{PDE}} + \lambda_{\text{BC}}\nabla_\theta\mathcal{L}_{\text{BC}} + \lambda_{\text{IC}}\nabla_\theta\mathcal{L}_{\text{IC}}
+$$
+Jika $\lambda_{\text{BC}} \|\nabla_\theta \mathcal{L}_{\text{BC}}\| \gg \lambda_{\text{PDE}} \|\nabla_\theta \mathcal{L}_{\text{PDE}}\|$, maka optimasi hanya memaksa syarat batas bernilai nol sementara isi domain gagal memenuhi PDE.
+
+#### Langkah 1: Fungsi Pembantu Pelatihan Cepat PINN
+
+Sel ini mendefinisikan `train_quick_pinn(lam_pde, lam_bc, lam_ic)` yang melatih MLP kecil `[2, 24, 24, 1]` selama 600 epoch untuk persamaan panas 1D dengan kombinasi bobot $\lambda$ tertentu, lalu mengembalikan prediksi dan error relatif pada irisan $t = 0.25$.
+
+```{python}
+def train_quick_pinn(lam_pde=1.0, lam_bc=1.0, lam_ic=1.0, epochs=600):
+    alpha = 0.1
+    model = torch.nn.Sequential(
+        torch.nn.Linear(2, 24), torch.nn.Tanh(),
+        torch.nn.Linear(24, 24), torch.nn.Tanh(),
+        torch.nn.Linear(24, 1),
+    )
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+
+    x_f = torch.rand(500, 1, requires_grad=True)
+    t_f = (torch.rand(500, 1) * 0.5).requires_grad_(True)
+
+    t_b = torch.rand(100, 1) * 0.5
+    x_b0, x_b1 = torch.zeros_like(t_b), torch.ones_like(t_b)
+
+    x_ic = torch.rand(100, 1)
+    t_ic = torch.zeros_like(x_ic)
+    u_ic_true = torch.sin(np.pi * x_ic)
+
+    for _ in range(epochs):
+        opt.zero_grad()
+        u = model(torch.cat([x_f, t_f], dim=1))
+        u_t = torch.autograd.grad(u, t_f, torch.ones_like(u), create_graph=True)[0]
+        u_x = torch.autograd.grad(u, x_f, torch.ones_like(u), create_graph=True)[0]
+        u_xx = torch.autograd.grad(u_x, x_f, torch.ones_like(u_x), create_graph=True)[0]
+        l_pde = torch.mean((u_t - alpha * u_xx) ** 2)
+
+        l_bc = (
+            torch.mean(model(torch.cat([x_b0, t_b], dim=1)) ** 2)
+            + torch.mean(model(torch.cat([x_b1, t_b], dim=1)) ** 2)
+        )
+        l_ic = torch.mean((model(torch.cat([x_ic, t_ic], dim=1)) - u_ic_true) ** 2)
+
+        loss = lam_pde * l_pde + lam_bc * l_bc + lam_ic * l_ic
+        loss.backward()
+        opt.step()
+
+    xs = np.linspace(0, 1, 100)
+    t_val = 0.25
+    xt = torch.tensor(np.column_stack([xs, np.full_like(xs, t_val)]), dtype=torch.float32)
+    with torch.no_grad():
+        pred = model(xt).numpy().ravel()
+    exact = np.exp(-alpha * np.pi**2 * t_val) * np.sin(np.pi * xs)
+    rel_err = np.linalg.norm(pred - exact) / np.linalg.norm(exact)
+    return xs, pred, exact, rel_err
+```
+
+#### Langkah 2: Menjalankan Eksperimen Seimbang vs Tidak Seimbang
+
+Sel ini memanggil `train_quick_pinn` dua kali: pertama dengan bobot seimbang $\lambda = [1, 1, 1]$, kedua dengan bobot batas diperbesar ekstrem $\lambda = [0.01, 100, 1]$.
+
+```{python}
+torch.manual_seed(7)
+xs, pred_bal, exact, err_bal = train_quick_pinn(lam_pde=1.0, lam_bc=1.0, lam_ic=1.0)
+_,  pred_unbal, _,   err_unbal = train_quick_pinn(lam_pde=0.01, lam_bc=100.0, lam_ic=1.0)
+
+print(f"Relative L2 error (seimbang λ=[1, 1, 1])          : {err_bal:.3e} ({err_bal*100:.2f}%)")
+print(f"Relative L2 error (tidak seimbang λ=[0.01,100,1]) : {err_unbal:.3e} ({err_unbal*100:.2f}%)")
+```
+
+#### Visualisasi Dampak Ketidakseimbangan Bobot
+
+Kode berikut membandingkan kedua prediksi terhadap solusi eksak pada $t = 0.25$.
+
+```{python}
+#| fig-cap: "Pengaruh ketidakseimbangan bobot loss (λ_BC = 100, λ_PDE = 0.01) terhadap error prediksi u_θ pada irisan waktu t = 0.25."
+plt.figure(figsize=(7.5, 3.8))
+plt.plot(xs, exact, "k-", lw=2.5, label="Solusi Eksak ($t=0.25$)")
+plt.plot(xs, pred_bal, "--", lw=2, color="tab:green", label=f"Seimbang $\\lambda=[1,1,1]$ (err={err_bal*100:.1f}%)")
+plt.plot(xs, pred_unbal, ":", lw=2.5, color="crimson", label=f"Tidak seimbang $\\lambda=[0.01,100,1]$ (err={err_unbal*100:.1f}%)")
+plt.title("Dampak Ketidakseimbangan Bobot Loss pada $t = 0.25$")
+plt.xlabel("$x$")
+plt.ylabel("$u(x, 0.25)$")
+plt.grid(True, alpha=0.3)
+plt.legend()
+plt.tight_layout()
+plt.show()
+```
+
+### 2. Bentuk *Residual* Kurang Ideal
+
+*Vanilla* PINNs meminimalkan bentuk kuat (*strong form*) $\left[\mathcal{N}[u_\theta]\right]^2 = 0$, yang tidak selalu cocok untuk masalah dengan diskontinuitas atau turunan orde tinggi. Alternatif yang disebutkan dalam catatan adalah bentuk **variasional / integral** (*weak form*), seperti pada **VPINNs** atau *Deep Ritz Method*, di mana turunan dipindahkan sebagian ke fungsi uji (*test function*) melalui integrasi parsial.
+
+### Teknik Pengembangan PINNs Lanjutan (Daftar di Catatan Hal. 3)
+
+| Teknik | Gagasan Singkat |
+|---|---|
+| *Adaptive loss weighting* | Bobot $\lambda_{\text{PDE}}, \lambda_{\text{BC}}, \lambda_{\text{IC}}$ diperbarui otomatis selama pelatihan |
+| *Gradient balancing* | Menyetarakan magnitudo gradien $\|\nabla_\theta \mathcal{L}_{\text{PDE}}\|$ dan $\|\nabla_\theta \mathcal{L}_{\text{BC}}\|$ |
+| *NTK-based weighting* | Memanfaatkan *Neural Tangent Kernel* untuk menyeimbangkan laju konvergensi tiap suku *loss* |
+| *Curriculum learning* | Melatih mulai dari interval waktu/parameter mudah lalu bertahap ke rezim yang sulit |
+| *Second-order optimization* | Memakai informasi kelengkungan (mis. L-BFGS) setelah Adam untuk konvergensi presisi tinggi |
+| *Adaptive optimizer* | Menyesuaikan langkah pembaruan parameter secara adaptif per koordinat bobot |

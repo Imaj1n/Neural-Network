@@ -1,0 +1,397 @@
+# *Recurrent Neural Network* (RNN) {#sec-rnn}
+
+Bab ini mengikuti catatan tangan **halaman 7**, dimulai dari peta jalan singkat evolusi model sekuensial hingga penurunan rumus *Recurrent Neural Network* (RNN) sederhana, analisis ***vanishing gradient***, dan **contoh aplikasi nyata prediksi deret waktu (*time-series forecasting*)**.
+
+---
+
+## Peta Jalan Model Sekuensial (Hal. 7)
+
+Pada bagian atas halaman 7 catatan tertulis alur besar hubungan antar konsep pemodelan urutan (*sequence*):
+
+```{mermaid}
+flowchart LR
+    MC["Markov Chain"] --> SM["Softmax"] --> AT["Attention"]
+    AT --> LSTM["LSTM"]
+    LSTM --> TS["Transform / Similarity"]
+    TS --> AI["Aᵢ'"]
+```
+
+Intinya, dari gagasan probabilitas transisi (*Markov chain*), dikembangkan mekanisme pembobotan (*softmax* & *attention*), model memori berurutan (*RNN, LSTM, GRU*), hingga transformasi kemiripan pada arsitektur modern (*Transformer*).
+
+---
+
+## Dari NN Biasa ke RNN Sederhana (Lengkap dengan Dimensi)
+
+Pada *Neural Network* biasa (*feedforward*), setiap masukan diproses secara independen tanpa mengingat masukan sebelumnya:
+
+$$
+x \longrightarrow \text{NN} \longrightarrow y \qquad \text{atau} \qquad h = \sigma(Wx + b)
+$$
+
+Pada **RNN paling sederhana**, jaringan memiliki *hidden state* $h_t$ yang bertindak sebagai **memori** dari langkah waktu sebelumnya $h_{t-1}$:
+
+$$
+\begin{aligned}
+a_t &= W_x x_t + W_h h_{t-1} + b \\
+h_t &= \sigma(a_t) = \sigma\!\left(W_x x_t + W_h h_{t-1} + b\right) \\
+y_t &= W_y h_t + b_y
+\end{aligned}
+$$ {#eq-rnn-basic}
+
+Misalkan dimensi fitur masukan $d_{\text{in}}$, jumlah neuron tersembunyi (*hidden size*) $d_h$, dan dimensi keluaran $d_{\text{out}}$. Maka dimensi setiap matriks dan vektor adalah:
+
+- $x_t \in \mathbb{R}^{d_{\text{in}}}$ (masukan saat waktu $t$)
+- $h_{t-1}, h_t \in \mathbb{R}^{d_h}$ (*hidden state* sebelumnya & terbaru)
+- $W_x \in \mathbb{R}^{d_h \times d_{\text{in}}}$ (bobot masukan → *hidden*)
+- $W_h \in \mathbb{R}^{d_h \times d_h}$ (bobot rekuren *hidden* → *hidden*)
+- $b \in \mathbb{R}^{d_h}$ (bias *hidden*)
+- $W_y \in \mathbb{R}^{d_{\text{out}} \times d_h}$ dan $b_y \in \mathbb{R}^{d_{\text{out}}}$ (bobot & bias keluaran)
+
+Perhatikan bahwa **matriks $W_x, W_h, b, W_y, b_y$ yang sama dipakai berulang di setiap langkah waktu $t$** (*shared weights*).
+
+---
+
+## *Unrolling* untuk *Sequence* $x_1, x_2, x_3$
+
+Sebagaimana dituliskan pada catatan halaman 7, jika kita memiliki urutan masukan $x_1, x_2, x_3$ dengan *state* awal $h_0$ (biasanya vektor nol $\mathbf{0}$):
+
+$$
+\begin{aligned}
+t = 1: &\quad h_1 = \sigma(W_x x_1 + W_h h_0 + b) = f(x_1, h_0), & y_1 = W_y h_1 + b_y \\
+t = 2: &\quad h_2 = \sigma(W_x x_2 + W_h h_1 + b) = f(x_2, h_1), & y_2 = W_y h_2 + b_y \\
+t = 3: &\quad h_3 = \sigma(W_x x_3 + W_h h_2 + b) = f(x_3, h_2), & y_3 = W_y h_3 + b_y
+\end{aligned}
+$$
+
+Jika disubstitusikan secara berantai, terlihat bahwa $h_3$ sebenarnya adalah fungsi komposisi dari seluruh sejarah masukan:
+
+$$
+h_3 = f\!\Big(x_3,\; f\!\big(x_2,\; f(x_1, h_0)\big)\Big)
+$$
+
+```{mermaid}
+flowchart LR
+    H0(("h₀")) --> C1["RNN<br/>f(x₁, h₀)"]
+    X1(("x₁")) --> C1
+    C1 --> H1(("h₁"))
+    H1 --> C2["RNN<br/>f(x₂, h₁)"]
+    X2(("x₂")) --> C2
+    C2 --> H2(("h₂"))
+    H2 --> C3["RNN<br/>f(x₃, h₂)"]
+    X3(("x₃")) --> C3
+    C3 --> H3(("h₃"))
+```
+
+---
+
+## Penurunan Lengkap BPTT dan *Vanishing Gradient*
+
+Misalkan kita memiliki *loss* pada langkah akhir $\mathcal{L}_T$ (misalnya $T = 10$ seperti contoh pada halaman 8 catatan). Untuk melatih bobot rekuren $W_h$, kita harus menghitung gradien $\frac{\partial \mathcal{L}_T}{\partial W_h}$.
+
+### Langkah 1: Gradien terhadap *Hidden State* Lama $h_k$
+
+Dengan aturan rantai (*Backpropagation Through Time* / BPTT), sinyal error dari $\mathcal{L}_T$ mengalir mundur dari $h_T$ ke $h_k$:
+
+$$
+\frac{\partial \mathcal{L}_{T}}{\partial h_k}
+= \frac{\partial \mathcal{L}_{T}}{\partial h_T}
+\cdot \frac{\partial h_T}{\partial h_{T-1}}
+\cdot \frac{\partial h_{T-1}}{\partial h_{T-2}}
+\cdots
+\frac{\partial h_{k+1}}{\partial h_k}
+= \frac{\partial \mathcal{L}_{T}}{\partial h_T}
+\prod_{j=k+1}^{T} \frac{\partial h_j}{\partial h_{j-1}}
+$$ {#eq-bptt-chain}
+
+### Langkah 2: Jacobian Satu Langkah Waktu $\frac{\partial h_j}{\partial h_{j-1}}$
+
+Ingat $h_j = \sigma(a_j)$ dengan $a_j = W_x x_j + W_h h_{j-1} + b$. Maka:
+
+$$
+\frac{\partial h_j}{\partial h_{j-1}}
+= \frac{\partial h_j}{\partial a_j} \cdot \frac{\partial a_j}{\partial h_{j-1}}
+= \operatorname{diag}\!\big(\sigma'(a_j)\big)\, W_h
+$$
+
+Substitusikan kembali ke @eq-bptt-chain:
+
+$$
+\frac{\partial \mathcal{L}_{T}}{\partial h_k}
+= \frac{\partial \mathcal{L}_{T}}{\partial h_T}
+\prod_{j=k+1}^{T} \left[\operatorname{diag}\!\big(\sigma'(a_j)\big)\, W_h\right]
+$$ {#eq-rnn-vanishing}
+
+### Langkah 3: Gradien terhadap Bobot Bersama $W_h$
+
+Karena $W_h$ dipakai di **setiap** langkah waktu $k = 1, \dots, T$, kontribusi gradiennya dijumlahkan (*total derivative*):
+
+$$
+\frac{\partial \mathcal{L}_T}{\partial W_h}
+= \sum_{k=1}^{T}
+\left(\frac{\partial \mathcal{L}_T}{\partial h_k}\right)
+\frac{\partial^{+} h_k}{\partial W_h}
+= \sum_{k=1}^{T}
+\left(
+\frac{\partial \mathcal{L}_T}{\partial h_T}
+\prod_{j=k+1}^{T} \operatorname{diag}\!\big(\sigma'(a_j)\big)\, W_h
+\right)
+\frac{\partial^{+} h_k}{\partial W_h}
+$$ {#eq-bptt-wh}
+
+*(Notasi $\frac{\partial^+ h_k}{\partial W_h}$ berarti turunan langsung terhadap $W_h$ pada langkah $k$ saja, dengan $h_{k-1}$ dianggap tetap).*
+
+### Langkah 4: Mengapa Gradien Menyusut Eksponensial?
+
+Gunakan sifat sub-multiplikatif norma matriks $\|AB\| \le \|A\|\,\|B\|$:
+
+$$
+\left\|\prod_{j=k+1}^{T} \operatorname{diag}\!\big(\sigma'(a_j)\big)\, W_h\right\|
+\le \prod_{j=k+1}^{T} \left\|\operatorname{diag}\!\big(\sigma'(a_j)\big)\right\| \cdot \|W_h\|
+$$
+
+Untuk aktivasi $\sigma = \tanh$, kita memiliki $\sigma'(a) = 1 - \tanh^2(a) \le 1$ (dan bernilai sangat kecil saat $|a|$ besar / saturasi). Jika terdapat konstanta $\gamma < 1$ sehingga $\left\|\operatorname{diag}(\sigma'(a_j))\right\| \cdot \|W_h\| \le \gamma$, maka:
+
+$$
+\left\|\frac{\partial \mathcal{L}_T}{\partial h_k}\right\|
+\le \gamma^{\,T - k} \left\|\frac{\partial \mathcal{L}_T}{\partial h_T}\right\|
+\xrightarrow{T - k \text{ besar}} 0
+$$
+
+Misalnya jika $\gamma = 0{,}5$ dan kita ingin memperbarui informasi di $h_2$ dari $h_{10}$ ($T-k = 8$), maka sinyal gradiennya menyusut menjadi $0{,}5^8 \approx 0{,}0039$ (kurang dari $0{,}4\%$)! Sebaliknya, jika $\|W_h\|$ terlalu besar sehingga $\gamma > 1$, maka gradien dapat **meledak (*exploding gradient*)**.
+
+---
+
+## Implementasi Bertahap: Verifikasi RNN Manual vs PyTorch
+
+### Langkah 1: Inisialisasi Urutan $x_1, x_2, x_3$ dan Parameter RNN
+
+Sel ini menyiapkan *sequence* acak sepanjang 3 langkah (`seq_len = 3`), *hidden state* awal $h_0 = \mathbf{0}$, serta bobot `Wx, Wh, b, Wy, by` sesuai notasi pada @eq-rnn-basic.
+
+```{python}
+import numpy as np
+import torch
+import torch.nn as nn
+import matplotlib.pyplot as plt
+
+torch.manual_seed(42)
+
+input_size, hidden_size, output_size = 3, 5, 1
+seq_len = 3
+
+x_seq = torch.randn(seq_len, input_size)   # x1, x2, x3
+h0 = torch.zeros(hidden_size)
+
+Wx = torch.randn(hidden_size, input_size) * 0.4
+Wh = torch.randn(hidden_size, hidden_size) * 0.4
+b  = torch.zeros(hidden_size)
+Wy = torch.randn(output_size, hidden_size) * 0.4
+by = torch.zeros(output_size)
+
+print("Bentuk x_seq:", tuple(x_seq.shape), "| h0:", tuple(h0.shape))
+```
+
+### Langkah 2: *Forward Pass* Manual (*Unrolling*)
+
+Loop di bawah menjalankan persamaan $h_t = \tanh(W_x x_t + W_h h_{t-1} + b)$ dan $y_t = W_y h_t + b_y$ secara eksplisit untuk $t = 1, 2, 3$. `torch.stack(...)` menggabungkan daftar vektor `[h1, h2, h3]` menjadi satu matriks berukuran `(3, 5)`.
+
+```{python}
+h = h0.clone()
+h_list_manual, y_list_manual = [], []
+for t in range(seq_len):
+    h = torch.tanh(Wx @ x_seq[t] + Wh @ h + b)
+    y = Wy @ h + by
+    h_list_manual.append(h)
+    y_list_manual.append(y)
+
+H_manual = torch.stack(h_list_manual)
+for t in range(seq_len):
+    print(f"  h_{t+1} = {np.round(H_manual[t].detach().numpy(), 4)}")
+```
+
+### Langkah 3: Verifikasi dengan `torch.nn.RNN`
+
+Di sel ini kita menyalin parameter manual ke dalam modul bawaan `nn.RNN`. Perlu diperhatikan:
+
+- `nn.RNN` mengharapkan input berbentuk `(seq_len, batch_size, input_size)`, sehingga `x_seq` diubah dengan `.unsqueeze(1)` menjadi `(3, 1, 3)`.
+- `h0` diubah bentuknya dengan `.view(1, 1, -1)` menjadi `(num_layers=1, batch_size=1, hidden_size=5)`.
+- `nn.RNN` menyimpan dua bias (`bias_ih_l0` dan `bias_hh_l0`); kita isi `bias_ih_l0` dengan `b` dan nol-kan `bias_hh_l0` agar rumusnya identik dengan @eq-rnn-basic.
+
+```{python}
+rnn_pt = nn.RNN(input_size, hidden_size, nonlinearity="tanh", bias=True)
+with torch.no_grad():
+    rnn_pt.weight_ih_l0.copy_(Wx)
+    rnn_pt.weight_hh_l0.copy_(Wh)
+    rnn_pt.bias_ih_l0.copy_(b)
+    rnn_pt.bias_hh_l0.zero_()
+    H_pt, h_last = rnn_pt(x_seq.unsqueeze(1), h0.view(1, 1, -1))
+    H_pt = H_pt.squeeze(1)
+
+print("Selisih maksimum (manual vs nn.RNN):", torch.max(torch.abs(H_manual - H_pt)).item())
+```
+
+---
+
+## Eksperimen *Vanishing Gradient* pada Urutan $h_1, \dots, h_{10}$
+
+### Langkah 1: Menghitung Norma Gradien $\left\|\frac{\partial \mathcal{L}_{10}}{\partial h_k}\right\|_2$
+
+Dua detail PyTorch yang penting di sini:
+
+- `h = torch.zeros(d_hid, requires_grad=True)` menjadikan $h_0$ sebagai *leaf tensor* yang dilacak gradiennya, sehingga setiap $h_t$ hasil perhitungan memiliki `requires_grad=True`.
+- Secara bawaan, PyTorch hanya menyimpan `.grad` untuk *leaf tensor*. Karena $h_1, \dots, h_{10}$ adalah tensor perantara (*non-leaf*), kita wajib memanggil **`h.retain_grad()`** agar setelah `loss_10.backward()`, kita bisa membaca `s.grad.norm()` di setiap langkah waktu $k$.
+
+```{python}
+torch.manual_seed(0)
+T = 10
+d_in, d_hid = 4, 8
+
+x_long = torch.randn(T, d_in)
+Wx_l = torch.randn(d_hid, d_in) * 0.5
+Wh_l = torch.randn(d_hid, d_hid) * 0.35  # ||Wh|| kecil -> memicu vanishing
+b_l  = torch.zeros(d_hid)
+
+states = []
+h = torch.zeros(d_hid, requires_grad=True)
+for t in range(T):
+    h = torch.tanh(Wx_l @ x_long[t] + Wh_l @ h + b_l)
+    h.retain_grad()
+    states.append(h)
+
+loss_10 = 0.5 * torch.sum(states[-1] ** 2)
+loss_10.backward()
+
+grad_norms_rnn = [s.grad.norm().item() for s in states]
+for k, g in enumerate(grad_norms_rnn, start=1):
+    print(f"  k={k:2d} (h_{k:2d}) : ||∂L₁₀/∂h_{k:2d}||₂ = {g:.3e}")
+```
+
+### Visualisasi Penyusutan Gradien
+
+Grafik berikut menampilkan norma gradien dalam skala logaritmik dari $h_1$ sampai $h_{10}$.
+
+```{python}
+#| fig-cap: "Norma gradien ||∂L₁₀/∂h_k||₂ pada Vanilla RNN dengan panjang urutan T=10 (skala logaritmik). Gradien menyusut drastis saat mundur ke state awal seperti h₂."
+plt.figure(figsize=(7.5, 3.8))
+plt.semilogy(range(1, T + 1), grad_norms_rnn, "o-", lw=2, color="crimson", label="Vanilla RNN")
+plt.axvline(2, color="gray", ls="--", lw=1.2, label="State penting $h_2$")
+plt.title("Penyusutan Gradien (Vanishing Gradient) pada RNN ($T=10$)")
+plt.xlabel("Langkah waktu $k$ ($h_k$)")
+plt.ylabel("$\\|\\partial \\mathcal{L}_{10} / \\partial h_k\\|_2$ (skala log)")
+plt.xticks(range(1, T + 1))
+plt.grid(True, which="both", alpha=0.3)
+plt.legend()
+plt.tight_layout()
+plt.show()
+```
+
+---
+
+## Contoh Aplikasi Nyata RNN: Prediksi Gelombang Sinus (*Time-Series Forecasting*)
+
+Sebagai implementasi langsung kegunaan RNN, mari kita latih model **Vanilla RNN** untuk **memprediksi nilai berikutnya ($x_{t+1}$)** dari sebuah jendela urutan berisi `window = 12` titik sebelumnya pada sinyal gelombang sinus:
+
+$$
+\left(x_{t-11},\; x_{t-10},\; \dots,\; x_t\right) \;\xrightarrow{\;\text{RNN}\;}\; \hat{x}_{t+1}
+$$
+
+Ini adalah contoh kasus klasik **many-to-one sequence prediction**: seluruh urutan diproses oleh RNN, lalu hanya *hidden state* terakhir $h_{\text{akhir}}$ yang dipetakan oleh lapisan linear `fc` menjadi satu angka prediksi $\hat{x}_{t+1}$.
+
+### Langkah 1: Menyiapkan Dataset Jendela Geser (*Sliding Window*)
+
+Sel ini membangkitkan sinyal sinus `t ∈ [0, 8π]` berisi 200 titik, memotongnya menjadi pasangan `(X, y)` menggunakan jendela geser `window = 12`, lalu membagi 70% untuk *training* dan 30% untuk *testing* (data masa depan yang belum pernah dilihat model).
+
+```{python}
+torch.manual_seed(42)
+
+t_series = np.linspace(0, 8 * np.pi, 200)
+signal = np.sin(t_series) + 0.05 * np.random.RandomState(42).randn(len(t_series))
+
+window = 12
+X_list, y_list = [], []
+for i in range(len(signal) - window):
+    X_list.append(signal[i : i + window])
+    y_list.append(signal[i + window])
+
+X_all = torch.tensor(np.array(X_list), dtype=torch.float32).unsqueeze(-1)  # (N, window, 1)
+y_all = torch.tensor(np.array(y_list), dtype=torch.float32).unsqueeze(-1)  # (N, 1)
+
+split = int(0.7 * len(X_all))
+X_train, y_train = X_all[:split], y_all[:split]
+X_test,  y_test  = X_all[split:], y_all[split:]
+
+print(f"Train shape: {tuple(X_train.shape)} -> {tuple(y_train.shape)}")
+print(f"Test  shape: {tuple(X_test.shape)} -> {tuple(y_test.shape)}")
+```
+
+### Langkah 2: Mendefinisikan Model `SineRNN`
+
+Model menggunakan `nn.RNN(..., batch_first=True)` sehingga dimensi input cukup `(batch, seq_len, input_size)`. Di dalam `forward`:
+- `out, _ = self.rnn(x)` menghasilkan seluruh *hidden state* `(batch, window, hidden_size)`.
+- `out[:, -1, :]` mengambil **hanya *hidden state* langkah terakhir** untuk dikirim ke lapisan linear `self.fc` guna memprediksi satu langkah ke depan.
+
+```{python}
+class SineRNN(nn.Module):
+    def __init__(self, input_size=1, hidden_size=16):
+        super().__init__()
+        self.rnn = nn.RNN(input_size, hidden_size, batch_first=True)
+        self.fc = nn.Linear(hidden_size, 1)
+
+    def forward(self, x):
+        out, _ = self.rnn(x)        # out: (batch, window, hidden_size)
+        last_h = out[:, -1, :]      # state terakhir: (batch, hidden_size)
+        return self.fc(last_h)      # prediksi: (batch, 1)
+```
+
+### Langkah 3: Melatih `SineRNN` dan Evaluasi di Data Uji
+
+Model dilatih selama 200 epoch dengan *loss* MSE (`nn.MSELoss()`) dan optimizer Adam. Setelah selesai, kita hitung RMSE pada data uji (periode gelombang masa depan).
+
+```{python}
+model_rnn = SineRNN(input_size=1, hidden_size=16)
+criterion = nn.MSELoss()
+optimizer = torch.optim.Adam(model_rnn.parameters(), lr=1e-2)
+
+rnn_losses = []
+for epoch in range(1, 201):
+    optimizer.zero_grad()
+    pred = model_rnn(X_train)
+    loss = criterion(pred, y_train)
+    loss.backward()
+    optimizer.step()
+    rnn_losses.append(loss.item())
+    if epoch in (1, 50, 100, 200):
+        print(f"Epoch {epoch:3d} | Train MSE: {loss.item():.5f}")
+
+with torch.no_grad():
+    y_test_pred = model_rnn(X_test).numpy().ravel()
+    y_test_true = y_test.numpy().ravel()
+test_rmse = np.sqrt(np.mean((y_test_pred - y_test_true) ** 2))
+print(f"\nTest RMSE (data masa depan): {test_rmse:.4f}")
+```
+
+### Visualisasi Hasil Prediksi Gelombang Sinus
+
+Grafik berikut menampilkan kurva *training loss* (kiri) dan perbandingan sinyal asli vs prediksi RNN pada data uji (kanan).
+
+```{python}
+#| fig-cap: "Hasil aplikasi Vanilla RNN untuk memprediksi satu langkah ke depan pada deret waktu gelombang sinus bernoise."
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
+
+axes[0].semilogy(rnn_losses, lw=2, color="tab:blue")
+axes[0].set_title("Kurva Loss Pelatihan (MSE)")
+axes[0].set_xlabel("Epoch")
+axes[0].set_ylabel("MSE (skala log)")
+axes[0].grid(True, alpha=0.3)
+
+t_test = t_series[window + split :]
+axes[1].plot(t_test, y_test_true, "k-", lw=2, label="Data Uji Asli")
+axes[1].plot(t_test, y_test_pred, "--", lw=2, color="crimson", label=f"Prediksi RNN (RMSE={test_rmse:.3f})")
+axes[1].set_title("Prediksi Satu Langkah ke Depan (Data Uji)")
+axes[1].set_xlabel("$t$")
+axes[1].set_ylabel("Amplitudo")
+axes[1].grid(True, alpha=0.3)
+axes[1].legend(fontsize=8)
+
+plt.tight_layout()
+plt.show()
+```

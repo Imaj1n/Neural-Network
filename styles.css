@@ -1,0 +1,19 @@
+/* Sedikit penyempurnaan tipografi untuk buku catatan */
+.callout-note .callout-header {
+  font-weight: 600;
+}
+
+.math.display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.4rem 0;
+}
+
+pre.sourceCode {
+  border-radius: 6px;
+}
+
+table {
+  margin-top: 1rem;
+  margin-bottom: 1rem;
+}
