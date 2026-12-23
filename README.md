@@ -2,6 +2,8 @@
 
 Buku catatan **Neural Networks, Backpropagation, PINNs, RNN, GRU, dan GNN (GCN)** berbasis **Quarto HTML**, lengkap dengan penurunan rumus runut, implementasi Python (NumPy & PyTorch), serta slide presentasi Quarto Reveal.js (*Dari 1 Layer NN Menuju GNN*).
 
+[Link Web](https://imaj1n.github.io/Neural-Network/)
+
 ```text
 .
 ├── 01-konsep-nn.qmd
